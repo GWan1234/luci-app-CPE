@@ -1,0 +1,27 @@
+#!/bin/sh
+# 回退 cpe-ssh-zt：恢复 stock dropbear，清理 iptables 规则（升级自 2026052422 时执行一次）
+
+/etc/init.d/cpe-ssh-zt stop 2>/dev/null
+/etc/init.d/cpe-ssh-zt disable 2>/dev/null
+
+if [ -f /tmp/cpe_ssh_zt.iptables ]; then
+	# shellcheck disable=SC1091
+	. /tmp/cpe_ssh_zt.iptables 2>/dev/null
+	port="${port:-22}"
+	while iptables -D INPUT -p tcp --dport "$port" -j DROP \
+		-m comment --comment "cpe-ssh-zt" 2>/dev/null; do :; done
+	[ -n "$dev" ] && while iptables -D INPUT -i "$dev" -p tcp --dport "$port" -j ACCEPT \
+		-m comment --comment "cpe-ssh-zt" 2>/dev/null; do :; done
+fi
+rm -f /tmp/cpe_ssh_zt.stamp /tmp/cpe_ssh_zt.iptables
+
+uci -q delete cpe.@default[0].ssh_zt_ip 2>/dev/null
+uci -q delete cpe.@default[0].ssh_zt_dev 2>/dev/null
+uci commit cpe 2>/dev/null
+
+uci -q set dropbear.@dropbear[0].enable='1' 2>/dev/null
+uci commit dropbear 2>/dev/null
+/etc/init.d/dropbear enable 2>/dev/null
+/etc/init.d/dropbear restart 2>/dev/null
+
+exit 0

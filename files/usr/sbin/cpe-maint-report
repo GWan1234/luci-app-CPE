@@ -2,11 +2,14 @@
 # ZeroTier 维护网：注册领取 network_id → 加入 → 获 IP 后上报；404 等清除旧网；network 变更则 leave 旧网
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
-[ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
-[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
 
 CPE_UCI="${CPE_UCI:-cpe}"
 ZT_UCI_SECTION="${ZT_UCI_SECTION:-cpe_maint}"
+ZT_DATA_DIR="${ZT_DATA_DIR:-/var/lib/zerotier-one_${ZT_UCI_SECTION}}"
+
+[ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
+[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
+[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh
 REPORT_PATH="${CPE_MAINT_REPORT_PATH:-/api/v1/cpe/register}"
 REGISTRY="/tmp/cpe_maint_reported"
 REPORT_LOCK="/tmp/cpe_maint_report.lock"
@@ -18,15 +21,6 @@ _log() { echo "cpe-maint-report: $*" >&2; }
 
 _config_get() {
 	uci -q get "${CPE_UCI}.@default[0].$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
-}
-
-_get_base_url() {
-	if [ -x /usr/sbin/cpe-url ]; then
-		local u
-		u=$(/usr/sbin/cpe-url get 2>/dev/null)
-		[ -n "$u" ] && echo "$u" && return 0
-	fi
-	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
 }
 
 # POST JSON，设置 CURL_LAST_HTTP / CURL_LAST_BODY；2xx 返回 0
@@ -59,28 +53,11 @@ _http_api_gone() {
 }
 
 _zt_network() {
-	local n i=0
-	# 兼容 UCI：join 单值或 join[0] 列表
-	n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null)
-	if [ -n "$n" ]; then
-		echo "$n" | awk '{print $1}'
-		return 0
-	fi
-	while n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join[$i]"); do
-		[ -n "$n" ] && echo "$n" && return 0
-		i=$((i + 1))
-	done
-	return 1
+	zt_uci_network
 }
 
 _zt_all_networks() {
-	local n i=0
-	n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null)
-	[ -n "$n" ] && echo "$n"
-	while n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join[$i]"); do
-		[ -n "$n" ] && echo "$n"
-		i=$((i + 1))
-	done
+	zt_uci_all_networks
 }
 
 _zt_node_id() {
@@ -91,7 +68,7 @@ _zt_assigned_ip() {
 	local net ip
 	net=$(_zt_network) || return 1
 	ip=$(zt_cli listnetworks 2>/dev/null | awk -v n="$net" '
-		$3 == n {
+		$2 == "listnetworks" && $3 == n {
 			for (i = NF; i >= 1; i--) {
 				if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
 					sub(/\/[0-9]+$/, "", $i)
@@ -126,23 +103,19 @@ _zt_reset_maint() {
 		_log "left network $net (API unavailable)"
 	done
 	if uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
+		while uci -q delete "zerotier.${ZT_UCI_SECTION}.join[0]" 2>/dev/null; do :; done
 		uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
 		uci commit zerotier 2>/dev/null
 	fi
 	rm -f "$REGISTRY"
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+	zt_reload
 }
 
 _uci_set_network() {
 	local net="$1"
 	[ -n "$net" ] || return 1
-	if ! uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
-		uci set "zerotier.${ZT_UCI_SECTION}=zerotier"
-	fi
-	uci set "zerotier.${ZT_UCI_SECTION}.enabled=1"
-	uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
-	uci set "zerotier.${ZT_UCI_SECTION}.join=${net}"
-	uci commit zerotier
+	zt_set_join "$net"
+	zt_reload
 }
 
 # network_id 变化：leave 旧网再加入新网
@@ -156,7 +129,6 @@ _zt_apply_network() {
 		rm -f "$REGISTRY"
 	fi
 	_uci_set_network "$new"
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
 }
 
 _bootstrap_maint() {
@@ -190,7 +162,7 @@ _enroll_network() {
 	[ -z "$enable" ] && enable=1
 	vpname=$(_config_get vpname)
 	[ -z "$vpname" ] && vpname="${VPNAME:-cpe}"
-	base_url=$(_get_base_url)
+	base_url=$(cpe_get_base_url)
 
 	body=$(jq -n \
 		--arg account "$username" \
@@ -220,10 +192,6 @@ _enroll_network() {
 	fi
 
 	_zt_apply_network "$net"
-	if command -v zerotier-cli >/dev/null 2>&1; then
-		zt_cli join "$net" 2>/dev/null
-		sleep 2
-	fi
 	_log "enrolled network $net for node $node_id"
 	return 0
 }
@@ -253,7 +221,7 @@ _report_once() {
 	[ -z "$enable" ] && enable=1
 	vpname=$(_config_get vpname)
 	[ -z "$vpname" ] && vpname="${VPNAME:-cpe}"
-	base_url=$(_get_base_url)
+	base_url=$(cpe_get_base_url)
 
 	body=$(jq -n \
 		--arg account "$username" \
@@ -296,7 +264,6 @@ _run() {
 		_enroll_network
 		# 已拿到 network_id 即可；完整上报需 ZT IP，不阻塞 enroll
 	fi
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier maintain
 	_report_once
 }
 

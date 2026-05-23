@@ -218,27 +218,26 @@ _cpe_cped_stop_all() {
 	rm -f "$CPED_PIDFILE" "$CPED_LOCK" 2>/dev/null
 }
 
-# 看门狗：仅在无主进程时拉起（不抢 cpe 文件锁）
+# 看门狗：仅在无主进程时拉起（BusyBox flock 无 -w，用 flock FILE -c + 重试）
 _cpe_main_ensure_running() {
-	local spawn_lock="/tmp/cpe.spawn.lock"
+	local spawn_lock="/tmp/cpe.spawn.lock" i=0
 
-	if _cpe_main_alive; then
-		_cpe_kill_duplicate_mains
-		return 0
-	fi
+	_cpe_main_alive && return 0
 
-	# 另一 cped/cpe 正在启动
-	if ! mkdir "$spawn_lock" 2>/dev/null; then
-		return 0
-	fi
-
-	if _cpe_main_alive; then
-		rmdir "$spawn_lock" 2>/dev/null
-		return 0
-	fi
-
-	[ -x /usr/sbin/cpe ] && /usr/sbin/cpe start >/dev/null 2>&1 &
-	rmdir "$spawn_lock" 2>/dev/null
+	while [ "$i" -lt 15 ]; do
+		if flock -n "$spawn_lock" sh -c '
+			. /usr/share/cpe/procmgr.sh 2>/dev/null
+			_cpe_main_alive && exit 0
+			[ -x /usr/sbin/cpe ] && /usr/sbin/cpe start >/dev/null 2>&1 &
+			sleep 1
+		' 2>/dev/null; then
+			_cpe_main_alive && return 0
+		fi
+		_cpe_main_alive && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
 }
 
 # 兼容旧名

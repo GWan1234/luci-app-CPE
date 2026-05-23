@@ -5,6 +5,7 @@
 [ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
 
 CPE_PKG_NAME="${CPE_PKG_NAME:-luci-app-CPE}"
+CPE_SERVICE="${CPE_SERVICE:-cpe}"
 UPDATE_MANIFEST="${CPE_UPDATE_MANIFEST:-/software/cpe/version.json}"
 UPDATE_LOCK="/tmp/cpe_update.lock"
 UPDATE_IPK="/tmp/cpe_update.ipk"
@@ -12,15 +13,6 @@ CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 
 _log() {
 	echo "cpe-update: $*" >&2
-}
-
-_get_base_url() {
-	if [ -x /usr/sbin/cpe-url ]; then
-		local u
-		u=$(/usr/sbin/cpe-url get 2>/dev/null)
-		[ -n "$u" ] && echo "$u" && return 0
-	fi
-	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
 }
 
 _abs_url() {
@@ -39,7 +31,6 @@ _installed_version() {
 }
 
 _version_gt() {
-	# 版本号 YYYYMMDDNN（10 位数字）；新 > 旧 返回 0
 	local new="$1" old="$2"
 	[ -n "$new" ] && [ -n "$old" ] || return 1
 	case "$new" in
@@ -66,17 +57,12 @@ _check_update() {
 		return 2
 	}
 
-	if [ -f "$UPDATE_LOCK" ]; then
-		_log "update in progress"
-		return 2
-	fi
-
 	command -v jq >/dev/null 2>&1 || {
 		_log "jq required"
 		return 2
 	}
 
-	base=$(_get_base_url)
+	base=$(cpe_get_base_url)
 	manifest=$(_fetch_manifest "$base") || {
 		_log "manifest fetch failed"
 		return 2
@@ -101,9 +87,6 @@ _check_update() {
 	ipk_url=$(_abs_url "$base" "$url")
 	_log "upgrade $cur -> $new"
 
-	echo "$$" > "$UPDATE_LOCK"
-	trap 'rm -f "$UPDATE_LOCK"' EXIT INT TERM
-
 	rm -f "$UPDATE_IPK"
 	cpe_curl "$ipk_url" --connect-timeout "$CURL_TIMEOUT" --max-time 300 -fSL -o "$UPDATE_IPK" || {
 		_log "ipk download failed"
@@ -115,7 +98,7 @@ _check_update() {
 		_log "sha256 mismatch"
 		rm -f "$UPDATE_IPK"
 		return 2
-	fi
+	}
 
 	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
 
@@ -125,13 +108,11 @@ _check_update() {
 		return 2
 	fi
 
-	rm -f "$UPDATE_IPK" "$UPDATE_LOCK"
-	trap - EXIT INT TERM
+	rm -f "$UPDATE_IPK"
 
-	# postinst 已 kill + 启动 cped；确保主循环起来
-	if [ -x /etc/init.d/cpe ]; then
-		/etc/init.d/cpe enable 2>/dev/null
-		/etc/init.d/cpe start 2>/dev/null
+	if [ -x "/etc/init.d/${CPE_SERVICE}" ]; then
+		"/etc/init.d/${CPE_SERVICE}" enable 2>/dev/null
+		"/etc/init.d/${CPE_SERVICE}" start 2>/dev/null
 	fi
 
 	_log "upgraded to $new"
@@ -140,7 +121,13 @@ _check_update() {
 
 case "${1:-check}" in
 	check)
-		_check_update
+		(
+			flock -n 9 || {
+				_log "update in progress"
+				exit 2
+			}
+			_check_update
+		) 9>"$UPDATE_LOCK"
 		;;
 	*)
 		echo "Usage: $0 check" >&2

@@ -1,5 +1,7 @@
 module("luci.controller.cpe", package.seeall)
 
+local jsonc = require "luci.jsonc"
+
 function index()
 	entry({"admin", "cpe"}, firstchild(), "CPE", 60).dependent = false
 	entry({"admin", "cpe", "config"}, cbi("cpe"), "常规配置", 1)
@@ -7,26 +9,26 @@ function index()
 end
 
 function act_status()
-	local e = {}
-	local vpname = luci.util.trim(luci.sys.exec("uci -q get cpe.@default[0].vpname")) or ""
-	if vpname == "" then
-		vpname = "cpe"
-	end
-	if vpname == "" then
-		vpname = "cpe"
+	local raw = luci.util.trim(luci.sys.exec("/usr/sbin/cpe-luci-status 2>/dev/null") or "")
+	local e = jsonc.parse(raw)
+
+	if type(e) ~= "table" then
+		e = {
+			enabled = false,
+			uci_ok = false,
+			cped = false,
+			cpe_main = false,
+			wg_link = false,
+			wg_handshake = false,
+			chnroutes = false,
+			summary = "unknown",
+			vpname = "cpe",
+		}
 	end
 
-	local enabled = luci.util.trim(luci.sys.exec("uci -q get cpe.@default[0].enable")) == "1"
-	local running = false
-	if enabled then
-		if luci.sys.call("pgrep -f '/usr/sbin/cpe' >/dev/null") == 0 then
-			running = true
-		elseif vpname ~= "" and luci.sys.call("ip link show '" .. vpname:gsub("'", "") .. "' >/dev/null") == 0 then
-			running = true
-		end
-	end
-	e.running = running
-	e.enabled = enabled
+	-- 兼容旧前端字段：仅 WG 握手成功视为 running
+	e.running = e.enabled == true and e.wg_handshake == true
+
 	luci.http.prepare_content("application/json")
 	luci.http.write_json(e)
 end

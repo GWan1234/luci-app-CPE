@@ -27,9 +27,11 @@ _start() {
 		[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
 		[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync
 		if [ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred has; then
-			# setup 仅首次无 join 时；maintain 不 restart zerotier-one
+			[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh
+			# 无 join 时也启动 zerotier-one（仅 identity），供注册 API 取 node_id
 			if ! uci -q get "zerotier.${ZT_UCI_SECTION}.join" >/dev/null 2>&1; then
-				[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup 2>/dev/null
+				[ -x /usr/sbin/cpe-zt-identity ] && /usr/sbin/cpe-zt-identity sync 2>/dev/null
+				zt_reload 2>/dev/null
 			fi
 			if [ -x /usr/sbin/cpe-maint-report ]; then
 				(
@@ -37,14 +39,13 @@ _start() {
 					/usr/sbin/cpe-maint-report report
 				) 9>/tmp/cpe_maint_report.lock
 			fi
-			[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier maintain
 		fi
 		_cpe_main_ensure_running
 		if [ -x /usr/sbin/cpe-chnroutes-update ]; then
 			chnroutes_accum=$((chnroutes_accum + WATCHDOG_LOOP_SEC))
 			if [ "$chnroutes_accum" -ge "$chnroutes_interval" ]; then
 				chnroutes_accum=0
-				rm -f /tmp/cpe_chnroutes_fetch.stamp
+				rm -f /tmp/cpe_chnroutes_fetch.stamp /tmp/cpe_chnroutes_fetch.fail
 				/usr/sbin/cpe-chnroutes-update fetch 2>/dev/null
 			fi
 		fi

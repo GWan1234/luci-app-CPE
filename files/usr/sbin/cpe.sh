@@ -34,6 +34,7 @@ _load_defaults() {
 	wan_route_metric="${WAN_ROUTE_METRIC:-100}"
 	wg_keepalive="${WG_KEEPALIVE:-25}"
 	wg_hs_max_age="${WG_HANDSHAKE_MAX_AGE:-180}"
+	wg_endpoint_port="${CPE_WG_ENDPOINT_PORT:-2049}"
 	firewall_zone="${FIREWALL_ZONE:-wan}"
 	dns_local_1="${DNS_LOCAL_1:-180.76.76.76}"
 	dns_remote_1="${DNS_REMOTE_1:-8.8.8.8}"
@@ -68,19 +69,11 @@ _load_api_dns() {
 }
 
 _get_base_url() {
-	local u
-	if [ -x /usr/sbin/cpe-url ]; then
-		u=$(/usr/sbin/cpe-url get 2>/dev/null)
-		[ -n "$u" ] && echo "$u" && return
-	fi
-	u=$(config_get base_url)
-	[ -n "$u" ] && echo "$u" && return
-	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
+	cpe_get_base_url
 }
 
 _apply_uci_overrides() {
 	local u
-	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync
 	u=$(config_get vpname); [ -n "$u" ] && vpname="$u"
 	base_url=$(_get_base_url)
 }
@@ -242,12 +235,10 @@ _clear_split_routes() {
 }
 
 _route_guard_hosts_list() {
-	local uci_hosts ip
-	uci_hosts=$(config_get route_guard_hosts)
-	for ip in $uci_hosts; do
-		echo "$ip"
-	done
-	[ -f "$ROUTE_GUARD_FILE" ] && grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$ROUTE_GUARD_FILE"
+	{
+		config_get route_guard_hosts | tr ' ' '\n'
+		[ -f "$ROUTE_GUARD_FILE" ] && grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "$ROUTE_GUARD_FILE"
+	} | awk 'NF && !seen[$1]++ { print $1 }'
 }
 
 _route_guard_stamp_part() {
@@ -271,15 +262,16 @@ _apply_route_guard_in_table() {
 }
 
 _add_route_guard_host() {
-	local ip="$1" hosts
+	local ip="$1" hosts h found=0
 	[ -n "$ip" ] || return 1
 	touch "$ROUTE_GUARD_FILE"
-	grep -qF "$ip" "$ROUTE_GUARD_FILE" 2>/dev/null && return 0
+	grep -qFx "$ip" "$ROUTE_GUARD_FILE" 2>/dev/null && return 0
 	echo "$ip" >> "$ROUTE_GUARD_FILE"
 	hosts=$(config_get route_guard_hosts)
-	if echo "$hosts" | grep -qF "$ip"; then
-		:
-	else
+	for h in $hosts; do
+		[ "$h" = "$ip" ] && found=1 && break
+	done
+	if [ "$found" = 0 ]; then
 		[ -n "$hosts" ] && hosts="$hosts $ip" || hosts="$ip"
 		uci set "${CPE_UCI}.@default[0].route_guard_hosts=${hosts}"
 		uci commit "$CPE_UCI"
@@ -448,6 +440,7 @@ _json_select_server() {
 		uci set "${CPE_UCI}.@default[0].dns_server=${dns_server}"
 		uci commit "$CPE_UCI"
 	fi
+	[ -z "$port" ] && port="$wg_endpoint_port"
 	json_select ..
 	json_select ..
 }
@@ -549,6 +542,18 @@ _preserve_or_delete_vpn() {
 	return 1
 }
 
+# API 瞬断保活：仅 server/WG 相关字段变化才触发重连
+_api_server_hash() {
+	echo "$1" | jq -c '{
+		private_key: (.private_key // ""),
+		private_ip: (.private_ip // ""),
+		ip: (.server.ip // .server[0].ip // ""),
+		port: (.server.port // .server[0].port // ""),
+		public_key: (.server.public_key // .server[0].public_key // ""),
+		dns: (.server.dns_server // .server[0].dns_server // "")
+	}' 2>/dev/null | md5sum | awk '{print $1}'
+}
+
 _check_config() {
 	public_key=""
 	enable=$(config_get enable)
@@ -568,7 +573,8 @@ _check_config() {
 	fi
 
 	_load_peer_pubkey
-	newhash=$(echo "$connect_info" | md5sum | awk '{print $1}')
+	newhash=$(_api_server_hash "$connect_info")
+	[ -z "$newhash" ] && newhash=$(echo "$connect_info" | md5sum | awk '{print $1}')
 	oldhash=$(cat "$API_HASH_FILE" 2>/dev/null)
 	if [ "$newhash" = "$oldhash" ] && ip link show "$vpname" >/dev/null 2>&1; then
 		_ensure_server_ip
@@ -644,6 +650,9 @@ all-servers
 server=${dns_remote_1}
 EOF
 	else
+		if ! _dnsmasq_supports_split; then
+			logger -t cpe "dnsmasq lacks chnroutes-file; install dnsmasq with chnroutes support for split DNS"
+		fi
 		cat >"$tmp" <<EOF
 # cpe-vpn: split (国内 ${dns_local_1} / 海外 API ${dns_remote_1})
 no-resolv
@@ -661,6 +670,10 @@ _dnsmasq_apply() {
 		return 0
 	fi
 	/etc/init.d/dnsmasq restart 2>/dev/null
+}
+
+_dnsmasq_supports_split() {
+	dnsmasq --help 2>&1 | grep -q chnroutes
 }
 
 _apply_dnsmasq() {
@@ -719,13 +732,11 @@ _checkdns() {
 }
 
 _dnshijack() {
-	local n
-	n=$(iptables -t nat -L PREROUTING -n 2>/dev/null | grep -c 'DNS-Hijack' || echo 0)
-	[ "$n" -ge 2 ] && return 0
-	iptables -t nat -D PREROUTING -i "$lan_bridge" -p udp --dport 53 \
-		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack" 2>/dev/null
-	iptables -t nat -D PREROUTING -i "$lan_bridge" -p tcp --dport 53 \
-		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack" 2>/dev/null
+	command -v iptables >/dev/null 2>&1 || return 0
+	while iptables -t nat -D PREROUTING -i "$lan_bridge" -p udp --dport 53 \
+		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack" 2>/dev/null; do :; done
+	while iptables -t nat -D PREROUTING -i "$lan_bridge" -p tcp --dport 53 \
+		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack" 2>/dev/null; do :; done
 	iptables -t nat -A PREROUTING -i "$lan_bridge" -p udp --dport 53 \
 		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack"
 	iptables -t nat -A PREROUTING -i "$lan_bridge" -p tcp --dport 53 \
@@ -790,18 +801,20 @@ _check_user() {
 }
 
 _update_chnroutes_once() {
-	[ -x /usr/sbin/cpe-chnroutes-update ] && /usr/sbin/cpe-chnroutes-update fetch
+	[ -x /usr/sbin/cpe-chnroutes-update ] && /usr/sbin/cpe-chnroutes-update force
 }
 
 _start() {
+	if ! command -v jq >/dev/null 2>&1; then
+		echo "Error: jq required for cpe" >&2
+		logger -t cpe "jq missing, cannot start"
+		exit 1
+	fi
 	if ! _cpe_main_acquire_lock; then
 		echo "Process ${CPE_SERVICE:-cpe} already running (pid $(_cpe_read_pidfile "$CPE_MAIN_PIDFILE" 2>/dev/null || _cpe_pick_main_pid))."
 		exit 0
 	fi
-	[ -x /usr/sbin/cpe-timesync ] && /usr/sbin/cpe-timesync
-	[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
 	_apply_uci_overrides
-	_update_chnroutes_once
 	trap '_cpe_main_release_lock' INT TERM EXIT
 	while true; do
 		_apply_uci_overrides
@@ -852,7 +865,7 @@ case "$action" in
 	refresh_chnroutes)
 		_apply_uci_overrides
 		rm -f "$CHNROUTES_FETCH_STAMP"
-		_update_chnroutes_once
+		[ -x /usr/sbin/cpe-chnroutes-update ] && /usr/sbin/cpe-chnroutes-update force
 		_uci_flag tunnelall || _refresh_split_routes
 		_refresh_dnsmasq
 		;;

@@ -6,7 +6,7 @@
 #   例 2026052300 = 2026-05-23 当日第 1 包；2026052301 = 同日后第 2 包
 #   日期变更后序号从 00 重新计（勿沿用上日序号）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052415
+CPE_PKG_VERSION=2026052425
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
@@ -71,6 +71,8 @@ CPE_AUTO_UPDATE=1
 CPE_UPDATE_MANIFEST=/software/cpe/version.json
 CPE_UPDATE_CHECK_SEC=3600
 CPE_CHNROUTES_REFRESH_SEC=86400
+CPE_CHNROUTES_RETRY_SEC=3600
+CPE_WG_ENDPOINT_PORT=2049
 
 # --- 默认 UCI（首次安装）---
 CPE_DEFAULT_ENABLE=1
@@ -82,3 +84,6 @@ CPE_DEFAULT_PASSWORD=
 # --- ZeroTier 维护网（network_id 由 cpe-maint-report 向云端注册获取，不在 env 固化）---
 CPE_ZT_UCI_SECTION=cpe_maint
 CPE_MAINT_REPORT_PATH=/api/v1/cpe/register
+
+# --- U-Boot 持久化（与 cpe_user/cpe_pass/url 同类）---
+CPE_UBOOT_ZT_SECRET_VAR=cpe_zt_secret

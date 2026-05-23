@@ -1,0 +1,83 @@
+#!/bin/sh
+# ZeroTier identity.secret ↔ U-Boot（刷机/恢复出厂后保持同一 Node ID）
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+
+ZT_UCI_SECTION="${ZT_UCI_SECTION:-cpe_maint}"
+ZT_DATA_DIR="${ZT_DATA_DIR:-/var/lib/zerotier-one_${ZT_UCI_SECTION}}"
+UBOOT_VAR="${CPE_UBOOT_ZT_SECRET_VAR:-cpe_zt_secret}"
+
+_trim() {
+	echo "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+_fw_get() {
+	local v
+	command -v fw_printenv >/dev/null 2>&1 || return 1
+	v=$(_trim "$(fw_printenv -n "$1" 2>/dev/null)")
+	[ -n "$v" ] && echo "$v"
+}
+
+_fw_set_if_changed() {
+	local var="$1" new="$2" old
+	[ -n "$new" ] || return 0
+	command -v fw_setenv >/dev/null 2>&1 || return 0
+	old=$(_fw_get "$var")
+	[ "$old" = "$new" ] && return 0
+	fw_setenv "$var" "$new" >/dev/null 2>&1
+}
+
+_uci_secret() {
+	_trim "$(uci -q get "zerotier.${ZT_UCI_SECTION}.secret" 2>/dev/null)"
+}
+
+_apply_secret() {
+	local sec="$1"
+	[ -n "$sec" ] || return 1
+	if ! uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
+		uci set "zerotier.${ZT_UCI_SECTION}=zerotier"
+	fi
+	uci set "zerotier.${ZT_UCI_SECTION}.enabled=1"
+	uci set "zerotier.${ZT_UCI_SECTION}.secret=${sec}"
+	uci commit zerotier
+	mkdir -p "$ZT_DATA_DIR"
+	echo "$sec" > "${ZT_DATA_DIR}/identity.secret"
+	rm -f "${ZT_DATA_DIR}/identity.public"
+	return 0
+}
+
+_restore() {
+	local boot uci_sec
+	boot=$(_fw_get "$UBOOT_VAR")
+	if [ -n "$boot" ]; then
+		_apply_secret "$boot"
+		logger -t cpe-zt-identity "restored identity from U-Boot"
+		return 0
+	fi
+	uci_sec=$(_uci_secret)
+	if [ -n "$uci_sec" ]; then
+		_apply_secret "$uci_sec"
+		_fw_set_if_changed "$UBOOT_VAR" "$uci_sec"
+		logger -t cpe-zt-identity "persisted identity from UCI to U-Boot"
+	fi
+	return 0
+}
+
+_persist() {
+	local uci_sec
+	uci_sec=$(_uci_secret)
+	[ -n "$uci_sec" ] && _fw_set_if_changed "$UBOOT_VAR" "$uci_sec"
+}
+
+case "${1:-sync}" in
+	restore) _restore ;;
+	persist) _persist ;;
+	sync)
+		_restore
+		_persist
+		;;
+	*)
+		echo "Usage: $0 restore|persist|sync" >&2
+		exit 1
+		;;
+esac

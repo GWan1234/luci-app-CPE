@@ -17,7 +17,7 @@ define Package/$(PKG_NAME)
 	SUBMENU:=3. Applications
 	TITLE:=$(CPE_PKG_TITLE)
 	PKGARCH:=all
-	DEPENDS:=+curl +jq +wireguard-tools +dnsmasq +zerotier +ip
+	DEPENDS:=+curl +jq +wireguard-tools +dnsmasq +zerotier +ip +iptables
 endef
 
 define Package/$(PKG_NAME)/description
@@ -43,6 +43,7 @@ define Build/Prepare
 	$(CP) ./files/usr/share/cpe/curl-resolve.sh $(CPE_STAGING_DIR)/usr/share/cpe/curl-resolve.sh
 	$(CP) ./files/usr/share/cpe/timesync.sh $(CPE_STAGING_DIR)/usr/share/cpe/timesync.sh
 	$(CP) ./files/usr/share/cpe/zt-cli.sh $(CPE_STAGING_DIR)/usr/share/cpe/zt-cli.sh
+	$(CP) ./files/usr/share/cpe/zt-uci.sh $(CPE_STAGING_DIR)/usr/share/cpe/zt-uci.sh
 	$(CP) ./files/usr/share/cpe/wan-dns.sh $(CPE_STAGING_DIR)/usr/share/cpe/wan-dns.sh
 	$(CP) ./files/usr/share/cpe/resolv-guard.sh $(CPE_STAGING_DIR)/usr/share/cpe/resolv-guard.sh
 	$(CP) ./files/usr/sbin/cpe-timesync $(CPE_STAGING_DIR)/usr/sbin/cpe-timesync
@@ -55,6 +56,9 @@ define Build/Prepare
 		echo "	option enable '$(CPE_DEFAULT_ENABLE)'"; \
 		echo "	option vpname '$(CPE_VPNAME)'"; \
 		echo "	option base_url '$(CPE_DEFAULT_URL)'"; \
+		[ -n "$(CPE_DEFAULT_USERNAME)" ] && echo "	option username '$(CPE_DEFAULT_USERNAME)'"; \
+		[ -n "$(CPE_DEFAULT_PASSWORD)" ] && echo "	option password '$(CPE_DEFAULT_PASSWORD)'"; \
+		true \
 	) > $(CPE_STAGING_DIR)/etc/config/$(CPE_UCI)
 	# 安装脚本与 init（由模板生成）
 	$(CP) ./files/usr/sbin/cpe.sh $(CPE_STAGING_DIR)/usr/sbin/$(CPE_SERVICE)
@@ -63,14 +67,17 @@ define Build/Prepare
 	$(CP) ./files/usr/sbin/cpe-cred $(CPE_STAGING_DIR)/usr/sbin/cpe-cred
 	$(CP) ./files/usr/sbin/cpe-kill $(CPE_STAGING_DIR)/usr/sbin/cpe-kill
 	$(CP) ./files/usr/sbin/cpe-update $(CPE_STAGING_DIR)/usr/sbin/cpe-update
-	$(CP) ./files/usr/sbin/cpe-zerotier.sh $(CPE_STAGING_DIR)/usr/sbin/cpe-zerotier
 	$(CP) ./files/usr/sbin/cpe-maint-report $(CPE_STAGING_DIR)/usr/sbin/cpe-maint-report
 	$(CP) ./files/usr/sbin/cpe-route-guard $(CPE_STAGING_DIR)/usr/sbin/cpe-route-guard
 	$(CP) ./files/usr/sbin/cpe-mode-test $(CPE_STAGING_DIR)/usr/sbin/cpe-mode-test
 	$(CP) ./files/usr/sbin/cpe-dns-probe $(CPE_STAGING_DIR)/usr/sbin/cpe-dns-probe
 	$(CP) ./files/usr/sbin/cpe-chnroutes-update $(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update
+	$(CP) ./files/usr/sbin/cpe-luci-status $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status
+	$(CP) ./files/usr/sbin/cpe-zt-identity $(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity
 	$(CP) ./files/etc/init.d/cpe.init $(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE)
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/etc/uci-defaults
+	$(CP) ./files/etc/uci-defaults/97-cpe-restore-dropbear $(CPE_STAGING_DIR)/etc/uci-defaults/97-cpe-restore-dropbear
+	$(CP) ./files/etc/uci-defaults/98-cpe-luci-lockdown $(CPE_STAGING_DIR)/etc/uci-defaults/98-cpe-luci-lockdown
 	chmod 0644 $(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	chmod +x $(CPE_STAGING_DIR)/usr/sbin/$(CPE_SERVICE) \
 		$(CPE_STAGING_DIR)/usr/sbin/$(CPE_DAEMON) \
@@ -80,13 +87,16 @@ define Build/Prepare
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-resolv-guard \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-kill \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-update \
-		$(CPE_STAGING_DIR)/usr/sbin/cpe-zerotier \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-maint-report \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-route-guard \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-mode-test \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-dns-probe \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update \
+		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status \
+		$(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity \
 		$(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE) \
+		$(CPE_STAGING_DIR)/etc/uci-defaults/97-cpe-restore-dropbear \
+		$(CPE_STAGING_DIR)/etc/uci-defaults/98-cpe-luci-lockdown \
 		$(CPE_STAGING_DIR)/etc/uci-defaults/99-cpe-zerotier
 	# LuCI
 	$(CP) ./files/usr/lib/lua/luci/controller/cpe.lua $(CPE_STAGING_DIR)/usr/lib/lua/luci/controller/
@@ -112,15 +122,18 @@ define Package/$(PKG_NAME)/install
 endef
 
 define Package/$(PKG_NAME)/postinst
+	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred repair
 	uci -q delete cpe.@default[0].testmode 2>/dev/null
 	uci -q delete cpe.@default[0].ipmode 2>/dev/null
 	uci commit cpe 2>/dev/null || true
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+	[ -x /usr/sbin/cpe-zt-identity ] && /usr/sbin/cpe-zt-identity sync
+	[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh && zt_reload
+	[ -f /etc/uci-defaults/98-cpe-luci-lockdown ] && (. /etc/uci-defaults/98-cpe-luci-lockdown)
 	[ -x /usr/sbin/cpe-timesync ] && /usr/sbin/cpe-timesync
 	[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
 	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
-	[ -x /usr/sbin/cpe-maint-report ] && /usr/sbin/cpe-maint-report report
+	( [ -x /usr/sbin/cpe-maint-report ] && /usr/sbin/cpe-maint-report report ) >/dev/null 2>&1 &
+	[ -f /etc/uci-defaults/97-cpe-restore-dropbear ] && (. /etc/uci-defaults/97-cpe-restore-dropbear)
 	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
 	/etc/init.d/$(CPE_SERVICE) enable 2>/dev/null || true
 	/etc/init.d/$(CPE_SERVICE) start 2>/dev/null || true

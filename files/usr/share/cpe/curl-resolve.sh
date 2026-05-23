@@ -2,6 +2,15 @@
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 
+cpe_get_base_url() {
+	if [ -x /usr/sbin/cpe-url ]; then
+		local u
+		u=$(/usr/sbin/cpe-url get 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		[ -n "$u" ] && echo "$u" && return 0
+	fi
+	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
+}
+
 cpe_url_host() {
 	echo "$1" | sed -e 's|^[a-zA-Z]*://||' -e 's|/.*||' -e 's|:.*||'
 }
@@ -51,6 +60,7 @@ cpe_curl() {
 	if [ -n "$resolve" ]; then
 		# shellcheck disable=SC2086
 		curl $resolve "$@" "$url" && return 0
+		logger -t cpe-curl "DoH resolve failed for $(cpe_url_host "$url"), fallback direct"
 	fi
 	curl "$@" "$url"
 }

@@ -68,7 +68,6 @@ if query_url then
 	end
 end
 
-sys.exec("/usr/sbin/cpe-timesync 2>/dev/null")
 sys.exec("/usr/sbin/cpe-cred sync 2>/dev/null")
 uci = require "luci.model.uci".cursor()
 
@@ -91,11 +90,6 @@ end
 
 local username = util.trim(uci:get("cpe", "@default[0]", "username") or "")
 local password = util.trim(uci:get("cpe", "@default[0]", "password") or "")
-
--- 账号密码齐全时查询 API，写入 UCI description（到期时间）
-if username ~= "" and password ~= "" then
-	sys.exec("/usr/sbin/cpe check_user")
-end
 
 local m = Map("cpe", cpe_map_title())
 m:section(SimpleSection).template = "cpe/status"

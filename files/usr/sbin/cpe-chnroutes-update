@@ -1,27 +1,18 @@
 #!/bin/sh
-# 启动后从 base_url 拉取国内路由表 URL 并更新 /etc/cpe_chnroutes（每进程仅一次，stop/重启后再拉）
+# 从 base_url 拉取国内路由表 URL 并更新 /etc/cpe_chnroutes（cped 定时刷新）
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
 
-CPE_UCI="${CPE_UCI:-cpe}"
 CHNROUTES_STAMP="${CHNROUTES_FETCH_STAMP:-/tmp/cpe_chnroutes_fetch.stamp}"
+CHNROUTES_FAIL_STAMP="/tmp/cpe_chnroutes_fetch.fail"
+CHNROUTES_RETRY_SEC="${CPE_CHNROUTES_RETRY_SEC:-3600}"
 CHNROUTE_FILE="${CHNROUTE_FILE:-/etc/cpe_chnroutes}"
 CHNROUTES_API_PATH="${CHNROUTES_API_PATH:-/api/v1/cpe/chnroutes}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 
 _log() { echo "cpe-chnroutes-update: $*" >&2; }
 
-_get_base_url() {
-	if [ -x /usr/sbin/cpe-url ]; then
-		local u
-		u=$(/usr/sbin/cpe-url get 2>/dev/null)
-		[ -n "$u" ] && echo "$u" && return 0
-	fi
-	uci -q get "${CPE_UCI}.@default[0].base_url" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
-}
-
-# 旧版升级：保留已有 chnroute
 _migrate_legacy() {
 	[ -f "$CHNROUTE_FILE" ] && return 0
 	[ -f /etc/chnroute ] || return 0
@@ -34,37 +25,53 @@ _validate_routes() {
 	[ "$cnt" -ge 100 ]
 }
 
+_fail_backoff() {
+	local now last
+	[ ! -f "$CHNROUTES_FAIL_STAMP" ] && return 1
+	now=$(date +%s 2>/dev/null)
+	last=$(cat "$CHNROUTES_FAIL_STAMP" 2>/dev/null)
+	[ -n "$now" ] && [ -n "$last" ] && [ $((now - last)) -lt "$CHNROUTES_RETRY_SEC" ]
+}
+
 _fetch_once() {
 	local base_url api_url resp url tmp cnt
 	[ -f "$CHNROUTES_STAMP" ] && return 0
+	_fail_backoff && return 1
 
 	_migrate_legacy
 
-	base_url=$(_get_base_url)
+	base_url=$(cpe_get_base_url)
 	[ -n "$base_url" ] || { _log "base_url empty, skip"; return 1; }
 
 	api_url="${base_url%/}${CHNROUTES_API_PATH}"
 	resp=$(cpe_curl "$api_url" --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -fsSL \
 		2>/dev/null) || {
 		_log "config API failed: $api_url"
-		[ -f "$CHNROUTE_FILE" ] && touch "$CHNROUTES_STAMP" && return 0
+		date +%s > "$CHNROUTES_FAIL_STAMP" 2>/dev/null
+		[ -f "$CHNROUTE_FILE" ] && return 0
 		return 1
 	}
 
 	if ! echo "$resp" | jq -e . >/dev/null 2>&1; then
 		_log "invalid JSON from $api_url"
+		date +%s > "$CHNROUTES_FAIL_STAMP" 2>/dev/null
 		return 1
 	fi
 
 	url=$(echo "$resp" | jq -r '.chnroutes_url // .url // empty' 2>/dev/null)
 	[ -n "$url" ] || url=$(echo "$resp" | jq -r '.data.chnroutes_url // empty' 2>/dev/null)
-	[ -n "$url" ] || { _log "chnroutes_url missing in API response"; return 1; }
+	[ -n "$url" ] || {
+		_log "chnroutes_url missing in API response"
+		date +%s > "$CHNROUTES_FAIL_STAMP" 2>/dev/null
+		return 1
+	}
 
 	tmp="/tmp/cpe_chnroutes.$$.dl"
 	if ! cpe_curl "$url" --connect-timeout "$CURL_TIMEOUT" --max-time 60 -fsSL -o "$tmp" 2>/dev/null; then
 		_log "download failed: $url"
 		rm -f "$tmp"
-		[ -f "$CHNROUTE_FILE" ] && touch "$CHNROUTES_STAMP" && return 0
+		date +%s > "$CHNROUTES_FAIL_STAMP" 2>/dev/null
+		[ -f "$CHNROUTE_FILE" ] && return 0
 		return 1
 	fi
 
@@ -72,12 +79,14 @@ _fetch_once() {
 		cnt=$(grep -cE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/' "$tmp" 2>/dev/null || echo 0)
 		_log "invalid routes file (lines=$cnt): $url"
 		rm -f "$tmp"
+		date +%s > "$CHNROUTES_FAIL_STAMP" 2>/dev/null
 		return 1
 	fi
 
 	mv "$tmp" "$CHNROUTE_FILE"
 	chmod 0644 "$CHNROUTE_FILE"
 	touch "$CHNROUTES_STAMP"
+	rm -f "$CHNROUTES_FAIL_STAMP" 2>/dev/null
 	_log "updated $CHNROUTE_FILE from $url ($(grep -cE '^[0-9]' "$CHNROUTE_FILE") routes)"
 	return 0
 }
@@ -85,7 +94,7 @@ _fetch_once() {
 case "${1:-fetch}" in
 	fetch) _fetch_once ;;
 	force)
-		rm -f "$CHNROUTES_STAMP"
+		rm -f "$CHNROUTES_STAMP" "$CHNROUTES_FAIL_STAMP"
 		_fetch_once
 		;;
 	*)

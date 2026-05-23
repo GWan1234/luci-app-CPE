@@ -12,7 +12,7 @@ VPNAME="${VPNAME:-cpe}"
 DAEMON_BIN="/usr/sbin/${CPE_DAEMON}"
 
 start() {
-	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+	[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh && zt_firewall_strip
 	[ -x "$DAEMON_BIN" ] || return 1
 	# 仅启动看门狗；cpe 主循环由 cped 单实例拉起
 	"$DAEMON_BIN" start >/dev/null 2>&1 &

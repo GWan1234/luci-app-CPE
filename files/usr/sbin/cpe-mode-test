@@ -1,5 +1,5 @@
 #!/bin/sh
-# 模拟/检查 CPE 分流、全局、防 DNS 泄露等模式（需先 cpe-route-guard on）
+# [DEBUG] 模拟/检查 CPE 分流、全局、防 DNS 泄露等模式（会修改 UCI，生产环境慎用）
 # 用法: cpe-mode-test [split|global|dnsleak|off|status|procs]
 
 . /lib/functions/network.sh
