@@ -1,0 +1,89 @@
+#!/bin/sh
+# 模拟/检查 CPE 分流、全局、防 DNS 泄露等模式（需先 cpe-route-guard on）
+# 用法: cpe-mode-test [split|global|dnsleak|off|status|procs]
+
+. /lib/functions/network.sh
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+
+CPE_UCI="${CPE_UCI:-cpe}"
+VPNAME="${VPNAME:-cpe}"
+ROUTE_TABLE_ID="${ROUTE_TABLE_ID:-100}"
+
+_log() { echo "cpe-mode-test: $*"; }
+
+_apply_uci() {
+	local tunnelall="${1:-0}" dnsleak="${2:-0}"
+	uci set "${CPE_UCI}.@default[0].tunnelall=${tunnelall}"
+	uci set "${CPE_UCI}.@default[0].dnsleak=${dnsleak}"
+	uci commit "$CPE_UCI"
+}
+
+_wait_route() {
+	local i=0
+	while [ "$i" -lt 12 ]; do
+		sleep 5
+		i=$((i + 1))
+	done
+}
+
+_mode_split() {
+	_log "set split (tunnelall=0 dnsleak=0)"
+	_apply_uci 0 0
+}
+
+_mode_global() {
+	_log "set global (tunnelall=1 dnsleak=0)"
+	_apply_uci 1 0
+}
+
+_mode_dnsleak() {
+	_log "set dnsleak (tunnelall=0 dnsleak=1)"
+	_apply_uci 0 1
+}
+
+_mode_off() {
+	_log "set vpn off (enable=0)"
+	uci set "${CPE_UCI}.@default[0].enable=0"
+	uci commit "$CPE_UCI"
+}
+
+_print_status() {
+	local cnt cn
+	echo "========== UCI =========="
+	uci show cpe.@default[0] 2>/dev/null | grep -E 'enable|tunnelall|dnsleak'
+	echo "========== processes =========="
+	ps w | grep -E '[/]usr/sbin/cpe|[/]usr/sbin/cped' || true
+	echo "count cpe start: $(ps w | grep -cE '[c]pe start' || echo 0)"
+	echo "========== ip rule =========="
+	ip rule show | grep -E 'pref 50 |pref 1000 |lookup'
+	echo "========== table ${ROUTE_TABLE_ID} =========="
+	cnt=$(ip route show table "$ROUTE_TABLE_ID" 2>/dev/null | grep -cE '^[0-9]' || echo 0)
+	echo "china routes: $cnt"
+	echo "========== main (wg) =========="
+	ip route show | grep -E "${VPNAME}|0.0.0.0/1|128.0.0.0/1" | head -6
+	echo "========== dnsmasq dropin =========="
+	[ -f /etc/dnsmasq.d/cpe-vpn.conf ] && head -8 /etc/dnsmasq.d/cpe-vpn.conf || echo "(none)"
+	echo "========== ping =========="
+	ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && echo "223.5.5.5 (cn): OK" || echo "223.5.5.5: FAIL"
+	ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && echo "8.8.8.8 (abroad): OK" || echo "8.8.8.8: FAIL"
+}
+
+case "${1:-status}" in
+	split) _mode_split; _wait_route; _print_status ;;
+	global) _mode_global; _wait_route; _print_status ;;
+	dnsleak) _mode_dnsleak; _wait_route; _print_status ;;
+	off) _mode_off; _wait_route; _print_status ;;
+	procs) ps w | grep -E 'cpe|cped' ;;
+	status) _print_status ;;
+	all)
+		[ -x /usr/sbin/cpe-route-guard ] && /usr/sbin/cpe-route-guard on
+		_mode_split; _wait_route; _print_status
+		_mode_dnsleak; _wait_route; _print_status
+		_mode_global; _wait_route; _print_status
+		_mode_split; _wait_route; _print_status
+		;;
+	*)
+		echo "Usage: $0 split|global|dnsleak|off|status|procs|all" >&2
+		exit 2
+		;;
+esac

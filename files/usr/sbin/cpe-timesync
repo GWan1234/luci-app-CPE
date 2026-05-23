@@ -1,0 +1,18 @@
+#!/bin/sh
+# 校时入口：HTTP Date 优先，不依赖 sysntpd 常驻
+
+[ -f /usr/share/cpe/timesync.sh ] && . /usr/share/cpe/timesync.sh
+
+case "${1:-}" in
+	force) cpe_timesync force ;;
+	status)
+		echo "year=$(date +%Y 2>/dev/null)"
+		echo "need_sync=$(_need_sync && echo 1 || echo 0)"
+		echo "stamp=$([ -f "$CPE_TIMESYNC_STAMP" ] && echo ok || echo missing)"
+		;;
+	""|sync) cpe_timesync ;;
+	*)
+		echo "Usage: $0 [sync|force|status]" >&2
+		exit 2
+		;;
+esac

@@ -1,0 +1,84 @@
+# luci-app-CPE 打包配置（修改本文件后重新 make package/install）
+# 不同服务商复制本目录，仅改 env 即可出不同品牌的 ipk
+
+# --- 软件包元数据 ---
+# 版本号 10 位：YYYYMMDD + 当日序号 00–99
+#   例 2026052300 = 2026-05-23 当日第 1 包；2026052301 = 同日后第 2 包
+#   日期变更后序号从 00 重新计（勿沿用上日序号）
+CPE_PKG_NAME=luci-app-CPE
+CPE_PKG_VERSION=2026052415
+CPE_PKG_TITLE:=CPE VPN Client for LuCI
+CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
+
+# --- 服务标识 ---
+CPE_SERVICE=cpe
+CPE_DAEMON=cped
+CPE_UCI=cpe
+
+# --- 网络 / VPN ---
+CPE_VPNAME=cpe
+CPE_LAN_BRIDGE=br-lan
+CPE_DNS_HIJACK_TO=192.168.10.1
+CPE_WAN_ROUTE_METRIC=100
+CPE_WG_KEEPALIVE=25
+# VPN 接口加入的防火墙 zone 名称（一般为 wan）
+CPE_FIREWALL_ZONE=wan
+
+# --- 云端 API ---
+CPE_DEFAULT_URL=https://cpe.gogogofuture.com
+CPE_API_USER_PATH=/api/v1/user
+
+# --- DNS（dnsmasq 分流，写入 /etc/dnsmasq.d/cpe-vpn.conf）---
+CPE_DNS_LOCAL_1=180.76.76.76
+CPE_DNS_REMOTE_1=8.8.8.8
+# 探测 WAN DNS 时用 baidu 解析结果经 ipinfo.io 校验是否为 CN
+CPE_DNS_PROBE_DOMAIN=www.baidu.com
+CPE_DNS_LOCAL_FALLBACK=180.76.76.76
+CPE_DNS_IPINFO_URL=https://ipinfo.io
+# 国内 DoH（阿里/腾讯纯 IP，供 cpe-dns-probe resolve / cpe_curl）
+CPE_DOH_ALI_HOST=dns.alidns.com
+CPE_DOH_ALI_IP=223.5.5.5
+CPE_DOH_ALI_IP2=223.6.6.6
+CPE_DOH_TENCENT_HOST=doh.pub
+CPE_DOH_TENCENT_IP=119.29.29.29
+CPE_DOH_TENCENT_IP2=119.28.28.28
+CPE_DNS_TEST_DOMAIN=www.google.com
+CPE_DNS_TEST_UPSTREAM=8.8.8.8
+
+# --- 路由分流（策略路由表 + ip -batch 加载 cpe_chnroutes）---
+CPE_CHNROUTE_FILE=/etc/cpe_chnroutes
+CPE_CHNROUTES_API_PATH=/api/v1/cpe/chnroutes
+CPE_ROUTE_CHN_METRIC=200
+CPE_ROUTE_TABLE_ID=100
+CPE_ROUTE_TABLE_NAME=cpe_cn
+CPE_ROUTE_RULE_PREF=1000
+# 策略表前优先走 main（全部 IPv4 保留/私网地址，含 RFC1918/CGNAT/组播等）
+CPE_ROUTE_RESERVED_PREF=900
+CPE_ROUTE_RESERVED_CIDRS=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4
+CPE_WG_HANDSHAKE_MAX_AGE=180
+
+# --- 守护进程 ---
+CPE_MAIN_LOOP_SEC=30
+CPE_WATCHDOG_LOOP_SEC=10
+CPE_CURL_TIMEOUT=3
+
+# --- LuCI ---
+CPE_LUCI_MENU=CPE
+CPE_LUCI_MENU_ORDER=60
+
+# --- 自动更新（方案 B：manifest + ipk + sha256，无感 kill 后 opkg）---
+CPE_AUTO_UPDATE=1
+CPE_UPDATE_MANIFEST=/software/cpe/version.json
+CPE_UPDATE_CHECK_SEC=3600
+CPE_CHNROUTES_REFRESH_SEC=86400
+
+# --- 默认 UCI（首次安装）---
+CPE_DEFAULT_ENABLE=1
+# 打包预置账号（可选；仅首次写入 UCI，设备上不生成 /etc/cpe.env）
+CPE_DEFAULT_USERNAME=
+CPE_DEFAULT_PASSWORD=
+
+
+# --- ZeroTier 维护网（network_id 由 cpe-maint-report 向云端注册获取，不在 env 固化）---
+CPE_ZT_UCI_SECTION=cpe_maint
+CPE_MAINT_REPORT_PATH=/api/v1/cpe/register

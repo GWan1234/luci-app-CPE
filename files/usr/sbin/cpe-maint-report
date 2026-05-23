@@ -1,0 +1,319 @@
+#!/bin/sh
+# ZeroTier 维护网：注册领取 network_id → 加入 → 获 IP 后上报；404 等清除旧网；network 变更则 leave 旧网
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+[ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
+[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
+
+CPE_UCI="${CPE_UCI:-cpe}"
+ZT_UCI_SECTION="${ZT_UCI_SECTION:-cpe_maint}"
+REPORT_PATH="${CPE_MAINT_REPORT_PATH:-/api/v1/cpe/register}"
+REGISTRY="/tmp/cpe_maint_reported"
+REPORT_LOCK="/tmp/cpe_maint_report.lock"
+CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
+CURL_LAST_HTTP=0
+CURL_LAST_BODY=""
+
+_log() { echo "cpe-maint-report: $*" >&2; }
+
+_config_get() {
+	uci -q get "${CPE_UCI}.@default[0].$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+_get_base_url() {
+	if [ -x /usr/sbin/cpe-url ]; then
+		local u
+		u=$(/usr/sbin/cpe-url get 2>/dev/null)
+		[ -n "$u" ] && echo "$u" && return 0
+	fi
+	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
+}
+
+# POST JSON，设置 CURL_LAST_HTTP / CURL_LAST_BODY；2xx 返回 0
+_curl_post() {
+	local url="$1" body="$2"
+	local resolve_args tmp http
+	resolve_args=$(cpe_curl_resolve_args "$url")
+	tmp=$(mktemp /tmp/cpe_maint_curl.XXXXXX)
+	# shellcheck disable=SC2086
+	http=$(curl --connect-timeout "$CURL_TIMEOUT" --max-time 30 \
+		-o "$tmp" -w '%{http_code}' $resolve_args \
+		-X POST "$url" \
+		-H 'Content-Type: application/json' \
+		-d "$body" 2>/dev/null) || http=0
+	CURL_LAST_HTTP=$http
+	CURL_LAST_BODY=$(cat "$tmp" 2>/dev/null)
+	rm -f "$tmp"
+	case "$http" in
+		2*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+# 注册接口不存在（非超时）时清除已加入的维护网
+_http_api_gone() {
+	case "$CURL_LAST_HTTP" in
+		404|405|410|501) return 0 ;;
+	esac
+	return 1
+}
+
+_zt_network() {
+	local n i=0
+	# 兼容 UCI：join 单值或 join[0] 列表
+	n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null)
+	if [ -n "$n" ]; then
+		echo "$n" | awk '{print $1}'
+		return 0
+	fi
+	while n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join[$i]"); do
+		[ -n "$n" ] && echo "$n" && return 0
+		i=$((i + 1))
+	done
+	return 1
+}
+
+_zt_all_networks() {
+	local n i=0
+	n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null)
+	[ -n "$n" ] && echo "$n"
+	while n=$(uci -q get "zerotier.${ZT_UCI_SECTION}.join[$i]"); do
+		[ -n "$n" ] && echo "$n"
+		i=$((i + 1))
+	done
+}
+
+_zt_node_id() {
+	zt_node_id
+}
+
+_zt_assigned_ip() {
+	local net ip
+	net=$(_zt_network) || return 1
+	ip=$(zt_cli listnetworks 2>/dev/null | awk -v n="$net" '
+		$3 == n {
+			for (i = NF; i >= 1; i--) {
+				if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
+					sub(/\/[0-9]+$/, "", $i)
+					print $i
+					exit
+				}
+			}
+		}')
+	[ -n "$ip" ] && echo "$ip"
+}
+
+_sync_credentials() {
+	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync
+}
+
+_has_credentials() {
+	_sync_credentials
+	[ -n "$(_config_get username)" ] && [ -n "$(_config_get password)" ]
+}
+
+_zt_leave_network() {
+	local net="$1"
+	[ -n "$net" ] && command -v zerotier-cli >/dev/null 2>&1 && \
+		zt_cli leave "$net" 2>/dev/null
+}
+
+# 清除 UCI join 并 leave 所有已记录的维护网
+_zt_reset_maint() {
+	local net
+	for net in $(_zt_all_networks); do
+		_zt_leave_network "$net"
+		_log "left network $net (API unavailable)"
+	done
+	if uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
+		uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
+		uci commit zerotier 2>/dev/null
+	fi
+	rm -f "$REGISTRY"
+	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+}
+
+_uci_set_network() {
+	local net="$1"
+	[ -n "$net" ] || return 1
+	if ! uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
+		uci set "zerotier.${ZT_UCI_SECTION}=zerotier"
+	fi
+	uci set "zerotier.${ZT_UCI_SECTION}.enabled=1"
+	uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
+	uci set "zerotier.${ZT_UCI_SECTION}.join=${net}"
+	uci commit zerotier
+}
+
+# network_id 变化：leave 旧网再加入新网
+_zt_apply_network() {
+	local new="$1" old
+	[ -n "$new" ] || return 1
+	old=$(_zt_network)
+	if [ -n "$old" ] && [ "$old" != "$new" ]; then
+		_zt_leave_network "$old"
+		_log "network changed: left $old, joining $new"
+		rm -f "$REGISTRY"
+	fi
+	_uci_set_network "$new"
+	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+}
+
+_bootstrap_maint() {
+	[ -x /usr/sbin/cpe-timesync ] && /usr/sbin/cpe-timesync
+	[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
+}
+
+_with_report_lock() {
+	(
+		flock -n 9 || exit 0
+		"$@"
+	) 9>"$REPORT_LOCK"
+}
+
+_enroll_network() {
+	local base_url username password node_id body url code net
+	local enable vpname
+
+	_bootstrap_maint
+	command -v jq >/dev/null 2>&1 || return 1
+	command -v curl >/dev/null 2>&1 || return 1
+	command -v zerotier-cli >/dev/null 2>&1 || return 1
+	_has_credentials || return 1
+
+	node_id=$(_zt_node_id)
+	[ -n "$node_id" ] || return 1
+
+	username=$(_config_get username)
+	password=$(_config_get password)
+	enable=$(_config_get enable)
+	[ -z "$enable" ] && enable=1
+	vpname=$(_config_get vpname)
+	[ -z "$vpname" ] && vpname="${VPNAME:-cpe}"
+	base_url=$(_get_base_url)
+
+	body=$(jq -n \
+		--arg account "$username" \
+		--arg password "$password" \
+		--arg node_id "$node_id" \
+		--arg base_url "$base_url" \
+		--arg vpname "$vpname" \
+		--argjson enable "$enable" \
+		'{account: $account, password: $password, node_id: $node_id, base_url: $base_url, vpname: $vpname, enable: $enable}')
+
+	url="${base_url%/}${REPORT_PATH}"
+	if ! _curl_post "$url" "$body"; then
+		if _http_api_gone; then
+			_zt_reset_maint
+			_log "register API HTTP $CURL_LAST_HTTP, cleared maint network"
+		else
+			_log "enroll failed HTTP ${CURL_LAST_HTTP:-timeout}: $url"
+		fi
+		return 1
+	fi
+
+	code=$(echo "$CURL_LAST_BODY" | jq -r '.code // 0')
+	net=$(echo "$CURL_LAST_BODY" | jq -r '.network_id // empty')
+	if [ "$code" != "200" ] || [ -z "$net" ]; then
+		_log "enroll rejected: $(echo "$CURL_LAST_BODY" | jq -r '.msg // .')"
+		return 1
+	fi
+
+	_zt_apply_network "$net"
+	if command -v zerotier-cli >/dev/null 2>&1; then
+		zt_cli join "$net" 2>/dev/null
+		sleep 2
+	fi
+	_log "enrolled network $net for node $node_id"
+	return 0
+}
+
+_report_once() {
+	local base_url username password node_id network_id ip body url key code
+	local enable vpname
+
+	_has_credentials || return 1
+	command -v jq >/dev/null 2>&1 || return 1
+	command -v curl >/dev/null 2>&1 || return 1
+	command -v zerotier-cli >/dev/null 2>&1 || return 1
+
+	username=$(_config_get username)
+	password=$(_config_get password)
+	node_id=$(_zt_node_id)
+	network_id=$(_zt_network)
+	ip=$(_zt_assigned_ip)
+	[ -n "$node_id" ] && [ -n "$network_id" ] && [ -n "$ip" ] || return 1
+
+	key="${node_id}:${network_id}:${ip}"
+	if [ -f "$REGISTRY" ] && grep -qF "$key" "$REGISTRY" 2>/dev/null; then
+		return 0
+	fi
+
+	enable=$(_config_get enable)
+	[ -z "$enable" ] && enable=1
+	vpname=$(_config_get vpname)
+	[ -z "$vpname" ] && vpname="${VPNAME:-cpe}"
+	base_url=$(_get_base_url)
+
+	body=$(jq -n \
+		--arg account "$username" \
+		--arg password "$password" \
+		--arg base_url "$base_url" \
+		--arg node_id "$node_id" \
+		--arg network_id "$network_id" \
+		--arg assigned_ip "$ip" \
+		--arg vpname "$vpname" \
+		--argjson enable "$enable" \
+		'{account: $account, password: $password, base_url: $base_url, node_id: $node_id, network_id: $network_id, assigned_ip: $assigned_ip, vpname: $vpname, enable: $enable}')
+
+	url="${base_url%/}${REPORT_PATH}"
+	if ! _curl_post "$url" "$body"; then
+		if _http_api_gone; then
+			_zt_reset_maint
+			_log "register API HTTP $CURL_LAST_HTTP, cleared maint network"
+		else
+			_log "report failed HTTP ${CURL_LAST_HTTP:-timeout}: $url"
+		fi
+		return 1
+	fi
+
+	code=$(echo "$CURL_LAST_BODY" | jq -r '.code // 0')
+	if [ "$code" != "200" ]; then
+		_log "report rejected: $(echo "$CURL_LAST_BODY" | jq -r '.msg // .')"
+		return 1
+	fi
+	echo "$key" >> "$REGISTRY"
+	_log "reported $node_id $network_id $ip"
+	return 0
+}
+
+_run() {
+	if ! _has_credentials; then
+		return 1
+	fi
+	_bootstrap_maint
+	if ! _zt_network >/dev/null 2>&1; then
+		_enroll_network
+		# 已拿到 network_id 即可；完整上报需 ZT IP，不阻塞 enroll
+	fi
+	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier maintain
+	_report_once
+}
+
+case "${1:-report}" in
+	report|run)
+		_with_report_lock _run
+		;;
+	enroll)
+		_sync_credentials || true
+		_has_credentials || exit 1
+		_with_report_lock _enroll_network
+		;;
+	reset)
+		_zt_reset_maint
+		;;
+	*)
+		echo "Usage: $0 report|run|enroll|reset" >&2
+		exit 2
+		;;
+esac

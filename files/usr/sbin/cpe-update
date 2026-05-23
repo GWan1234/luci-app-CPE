@@ -1,0 +1,149 @@
+#!/bin/sh
+# 方案 B：manifest + ipk + sha256，无感升级（kill 进程，不 cpe stop）
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+[ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
+
+CPE_PKG_NAME="${CPE_PKG_NAME:-luci-app-CPE}"
+UPDATE_MANIFEST="${CPE_UPDATE_MANIFEST:-/software/cpe/version.json}"
+UPDATE_LOCK="/tmp/cpe_update.lock"
+UPDATE_IPK="/tmp/cpe_update.ipk"
+CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
+
+_log() {
+	echo "cpe-update: $*" >&2
+}
+
+_get_base_url() {
+	if [ -x /usr/sbin/cpe-url ]; then
+		local u
+		u=$(/usr/sbin/cpe-url get 2>/dev/null)
+		[ -n "$u" ] && echo "$u" && return 0
+	fi
+	echo "${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
+}
+
+_abs_url() {
+	local base="$1" path="$2"
+	case "$path" in
+		http://*|https://*) echo "$path" ;;
+		/*) echo "${base%/}${path}" ;;
+		*) echo "${base%/}/${path}" ;;
+	esac
+}
+
+_installed_version() {
+	local v
+	v=$(opkg list-installed "$CPE_PKG_NAME" 2>/dev/null | awk '{print $3}')
+	echo "$v" | sed 's/-.*//'
+}
+
+_version_gt() {
+	# 版本号 YYYYMMDDNN（10 位数字）；新 > 旧 返回 0
+	local new="$1" old="$2"
+	[ -n "$new" ] && [ -n "$old" ] || return 1
+	case "$new" in
+		*[!0-9]*) return 1 ;;
+	esac
+	case "$old" in
+		*[!0-9]*) return 0 ;;
+	esac
+	[ "$new" -gt "$old" ] 2>/dev/null
+}
+
+_fetch_manifest() {
+	local base="$1" url
+	url=$(_abs_url "$base" "$UPDATE_MANIFEST")
+	cpe_curl "$url" --connect-timeout "$CURL_TIMEOUT" --max-time "$((CURL_TIMEOUT * 3))" \
+		-fsSL 2>/dev/null
+}
+
+_check_update() {
+	local base manifest cur new url sha ipk_url
+
+	[ "${CPE_AUTO_UPDATE:-0}" = "1" ] || {
+		_log "auto update disabled"
+		return 2
+	}
+
+	if [ -f "$UPDATE_LOCK" ]; then
+		_log "update in progress"
+		return 2
+	fi
+
+	command -v jq >/dev/null 2>&1 || {
+		_log "jq required"
+		return 2
+	}
+
+	base=$(_get_base_url)
+	manifest=$(_fetch_manifest "$base") || {
+		_log "manifest fetch failed"
+		return 2
+	}
+
+	new=$(echo "$manifest" | jq -r '.version // empty')
+	url=$(echo "$manifest" | jq -r '.url // empty')
+	sha=$(echo "$manifest" | jq -r '.sha256 // empty')
+
+	[ -n "$new" ] && [ -n "$url" ] && [ -n "$sha" ] || {
+		_log "invalid manifest"
+		return 2
+	}
+
+	cur=$(_installed_version)
+	[ -n "$cur" ] || cur="0"
+
+	if ! _version_gt "$new" "$cur"; then
+		return 0
+	fi
+
+	ipk_url=$(_abs_url "$base" "$url")
+	_log "upgrade $cur -> $new"
+
+	echo "$$" > "$UPDATE_LOCK"
+	trap 'rm -f "$UPDATE_LOCK"' EXIT INT TERM
+
+	rm -f "$UPDATE_IPK"
+	cpe_curl "$ipk_url" --connect-timeout "$CURL_TIMEOUT" --max-time 300 -fSL -o "$UPDATE_IPK" || {
+		_log "ipk download failed"
+		rm -f "$UPDATE_IPK"
+		return 2
+	}
+
+	if ! echo "$sha  $UPDATE_IPK" | sha256sum -c - >/dev/null 2>&1; then
+		_log "sha256 mismatch"
+		rm -f "$UPDATE_IPK"
+		return 2
+	fi
+
+	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
+
+	if ! opkg install --force-reinstall "$UPDATE_IPK" >/dev/null 2>&1; then
+		_log "opkg install failed"
+		rm -f "$UPDATE_IPK"
+		return 2
+	fi
+
+	rm -f "$UPDATE_IPK" "$UPDATE_LOCK"
+	trap - EXIT INT TERM
+
+	# postinst 已 kill + 启动 cped；确保主循环起来
+	if [ -x /etc/init.d/cpe ]; then
+		/etc/init.d/cpe enable 2>/dev/null
+		/etc/init.d/cpe start 2>/dev/null
+	fi
+
+	_log "upgraded to $new"
+	return 1
+}
+
+case "${1:-check}" in
+	check)
+		_check_update
+		;;
+	*)
+		echo "Usage: $0 check" >&2
+		exit 2
+		;;
+esac

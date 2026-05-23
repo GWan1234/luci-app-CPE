@@ -1,0 +1,9 @@
+#!/bin/sh
+# 结束 cpe/cped 主进程（不拆除 VPN 配置）
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+[ -f /usr/share/cpe/procmgr.sh ] && . /usr/share/cpe/procmgr.sh
+
+_cpe_main_stop_all
+_cpe_cped_stop_all
+rm -f /tmp/cpe.spawn.lock 2>/dev/null

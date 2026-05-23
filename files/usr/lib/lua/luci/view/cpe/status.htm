@@ -1,0 +1,18 @@
+<script type="text/javascript">//<![CDATA[
+	XHR.poll(3, '<%=url([[admin]], [[cpe]], [[status]])%>', null,
+		function(x, data) {
+			var tb = document.getElementById('cpe_status');
+			if (!data || !tb) return;
+			if (data.running) {
+				tb.innerHTML = '<em><b><font color="green">cpe <%:RUNNING%></font></b></em>';
+			} else if (data.enabled) {
+				tb.innerHTML = '<em><b><font color="orange">cpe <%:ENABLED BUT NOT RUNNING%></font></b></em>';
+			} else {
+				tb.innerHTML = '<em><b><font color="red">cpe <%:NOT RUNNING%></font></b></em>';
+			}
+		}
+	);
+//]]></script>
+<fieldset class="cbi-section">
+	<p id="cpe_status"><em><%:Collecting data...%></em></p>
+</fieldset>

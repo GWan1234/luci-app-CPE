@@ -1,0 +1,93 @@
+#!/bin/sh
+# 账号密码与 base_url：UCI 与 U-Boot 双向同步（不写 /etc/cpe.env）
+# UCI 未填账号密码时，url / cpe_user / cpe_pass 均从 fw_printenv 写入 UCI
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+
+CPE_UCI="${CPE_UCI:-cpe}"
+UBOOT_USER_VAR="${CPE_UBOOT_USER_VAR:-cpe_user}"
+UBOOT_PASS_VAR="${CPE_UBOOT_PASS_VAR:-cpe_pass}"
+UBOOT_URL_VAR="${CPE_UBOOT_URL_VAR:-url}"
+
+_trim() {
+	echo "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+_uci_get() {
+	_trim "$(uci -q get "${CPE_UCI}.@default[0].$1" 2>/dev/null)"
+}
+
+_fw_get() {
+	local v
+	command -v fw_printenv >/dev/null 2>&1 || return 1
+	v=$(_trim "$(fw_printenv -n "$1" 2>/dev/null)")
+	[ -n "$v" ] && echo "$v"
+}
+
+_fw_set() {
+	command -v fw_setenv >/dev/null 2>&1 || return 0
+	fw_setenv "$1" "$2" >/dev/null 2>&1
+}
+
+_persist_uboot() {
+	local user="$1" pass="$2" url="$3"
+	_fw_set "$UBOOT_USER_VAR" "$user"
+	_fw_set "$UBOOT_PASS_VAR" "$pass"
+	[ -n "$url" ] && _fw_set "$UBOOT_URL_VAR" "$url"
+}
+
+_uci_set_cred() {
+	uci -q set "${CPE_UCI}.@default[0].username=$1"
+	uci -q set "${CPE_UCI}.@default[0].password=$2"
+	uci commit "$CPE_UCI"
+}
+
+_uci_set_base_url() {
+	local url="$1"
+	[ -n "$url" ] || return 0
+	uci -q set "${CPE_UCI}.@default[0].base_url=$url"
+	uci commit "$CPE_UCI"
+}
+
+_uci_has_credentials() {
+	[ -n "$(_uci_get username)" ] && [ -n "$(_uci_get password)" ]
+}
+
+_sync() {
+	local uci_u uci_p boot_u boot_p boot_url url
+
+	uci_u=$(_uci_get username)
+	uci_p=$(_uci_get password)
+
+	if [ -n "$uci_u" ] && [ -n "$uci_p" ]; then
+		url=$(_uci_get base_url)
+		[ -z "$url" ] && [ -x /usr/sbin/cpe-url ] && url=$(_trim "$(/usr/sbin/cpe-url get 2>/dev/null)")
+		_persist_uboot "$uci_u" "$uci_p" "$url"
+		return 0
+	fi
+
+	# UCI 未填账号密码：从 U-Boot 拉取 url + 账号密码到 UCI
+	boot_u=$(_fw_get "$UBOOT_USER_VAR")
+	boot_p=$(_fw_get "$UBOOT_PASS_VAR")
+	boot_url=$(_fw_get "$UBOOT_URL_VAR")
+	if [ -n "$boot_u" ] && [ -n "$boot_p" ]; then
+		_uci_set_cred "$boot_u" "$boot_p"
+		if [ -n "$boot_url" ]; then
+			_uci_set_base_url "$boot_url"
+		fi
+	fi
+
+	return 0
+}
+
+case "${1:-sync}" in
+	sync) _sync ;;
+	has)
+		_sync
+		_uci_has_credentials
+		;;
+	*)
+		echo "Usage: $0 sync|has" >&2
+		exit 1
+		;;
+esac

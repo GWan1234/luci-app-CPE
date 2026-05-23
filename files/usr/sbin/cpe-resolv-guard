@@ -1,0 +1,13 @@
+#!/bin/sh
+# /etc/resolv.conf 守护：127.0.0.1 → WAN DHCP DNS 或 180.76.76.76
+
+[ -f /usr/share/cpe/resolv-guard.sh ] && . /usr/share/cpe/resolv-guard.sh
+
+case "${1:-check}" in
+	check) cpe_resolv_guard ;;
+	status) cpe_resolv_guard_status ;;
+	*)
+		echo "Usage: $0 check|status" >&2
+		exit 2
+		;;
+esac

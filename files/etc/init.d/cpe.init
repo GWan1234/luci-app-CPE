@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+# CPE service — 名称由打包 env 替换 @CPE_SERVICE@ / @CPE_DAEMON@
+
+START=60
+
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
+[ -f /usr/share/cpe/procmgr.sh ] && . /usr/share/cpe/procmgr.sh
+CPE_SERVICE="${CPE_SERVICE:-@CPE_SERVICE@}"
+CPE_DAEMON="${CPE_DAEMON:-@CPE_DAEMON@}"
+VPNAME="${VPNAME:-cpe}"
+
+DAEMON_BIN="/usr/sbin/${CPE_DAEMON}"
+
+start() {
+	[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+	[ -x "$DAEMON_BIN" ] || return 1
+	# 仅启动看门狗；cpe 主循环由 cped 单实例拉起
+	"$DAEMON_BIN" start >/dev/null 2>&1 &
+}
+
+stop() {
+	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
+	[ -x /usr/sbin/cpe ] && /usr/sbin/cpe stop 2>/dev/null
+}
+
+reload() {
+	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
+	start
+}
+
+restart() {
+	stop
+	start
+}

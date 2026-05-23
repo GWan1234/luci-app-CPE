@@ -1,0 +1,8 @@
+#!/bin/sh
+# 首次安装：仅创建维护网 UCI 段，network_id 由 cpe-maint-report 向云端注册后写入
+uci -q get zerotier.cpe_maint >/dev/null 2>&1 || uci set zerotier.cpe_maint=zerotier
+uci -q set zerotier.cpe_maint.enabled=1
+uci commit zerotier
+[ -x /usr/sbin/cpe-zerotier ] && /usr/sbin/cpe-zerotier setup
+rm -f /etc/cpe.env
+exit 0
