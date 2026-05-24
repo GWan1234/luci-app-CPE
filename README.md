@@ -42,7 +42,7 @@ make package/luci-app-CPE/compile V=s
 | 打包默认 | `env` → `/usr/share/cpe/defaults.sh`（**非敏感**） | 不含 ZT 网络 ID、账号密码 |
 | 敏感数据 | UCI + U-Boot | `url`、`cpe_user`/`cpe_pass`（**明文**，导出配置或 dump flash 有风险） |
 | ZeroTier 身份 | U-Boot + UCI | `cpe_zt_secret`（`identity.secret` 全文，刷机/恢复出厂后 **Node ID 不变**） |
-| ZeroTier 网络 | UCI `zerotier.cpe_maint.join` | `network_id` 由注册 API 写入 UCI；由 OpenWrt `zerotier` init 按 `join` 启动 |
+| ZeroTier 维护网 | UCI `join` + UCI `cpe.zt_network` + U-Boot `cpe_zt_network` | 预置 `CPE_ZT_NETWORK=2029c7e47582cf45`；**仅 network_id 变化时**写 U-Boot |
 | ZeroTier 身份 | UCI `secret` + U-Boot `cpe_zt_secret` | `cpe-zt-identity sync` |
 
 脚本启动：`. /usr/share/cpe/defaults.sh` → `cpe-cred sync` → `cpe-zt-identity sync` → `cpe-url get`。
@@ -72,7 +72,7 @@ make package/luci-app-CPE/compile V=s
 }
 ```
 
-流程：`cpe-update check`（`flock` 单实例）→ 下载 ipk → `cpe-kill` → `opkg install` → postinst 重启服务。
+流程：`cpe-update check`（`flock` 单实例）→ 下载 ipk → `cpe-kill` → `opkg install` → postinst 仅 repair UCI + 启服务（**<5s**）；校时/ZT/API 由 cped 首次循环完成。
 
 ## 主要 env 变量
 
@@ -92,15 +92,20 @@ make package/luci-app-CPE/compile V=s
 | 0 | 1 | 同分流路由 | 仅 API 远程 DNS |
 
 - **`/etc/cpe_chnroutes`**：由 `cped` 定时经 API 更新（非 cpe 主循环）；失败按 `CPE_CHNROUTES_RETRY_SEC` 退避重试。
-- **校时**：`cpe-timesync` 在 HTTPS 探测正常后写入 stamp，**不再重复校时**（避免循环触发）。
-- **resolv 守护**：`cpe-resolv-guard` 修复 `127.0.0.1` 黑洞；解析正常后写入 stamp，不再重复处理。
+- **校时**：`cpe-timesync` 单实例 flock；HTTPS 正常后写 stamp，**cped 不再调用**；失败每 `CPE_TIMESYNC_RETRY_SEC`（300s）重试
+- **resolv 守护**：`cpe-resolv-guard` 单实例 flock；解析正常后写 stamp，**cped 不再调用**；异常每 `CPE_RESOLV_RETRY_SEC`（300s）重试
+- **凭据**：`cpe-cred sync` 单实例 flock；cped 每 `CPE_CRED_SYNC_SEC`（60s）同步一次
 - **DNS 劫持**：`iptables -t nat`（依赖 `iptables` 包；fw4-only 镜像需 iptables-nft 兼容层）。
 - VPN 健康：`wg latest-handshakes` 超时（`CPE_WG_HANDSHAKE_MAX_AGE`）。
 
 ## ZeroTier 维护网络
 
-- `cpe-zt-identity sync`：U-Boot `cpe_zt_secret` ↔ UCI ↔ `identity.secret`；**不**使用 `cpe-zerotier` 脚本控网
-- `/etc/init.d/zerotier` 读取 `zerotier.cpe_maint`（`enabled`/`secret`/`join`）自动加入网络
+- `cpe-maint-report sync-network`：启动后 + 每 `CPE_ZT_API_SYNC_SEC`（默认 3600s）向 API 拉取最新 `network_id`；变更时 leave 旧网并跟进；失败则继续用 env 本地 ID
+- `cpe-maint-report report`：仅当 `network_id` 或 ZT 分配 IP 相对上次成功上报**有变化**时才 POST；`cped` 每 10s 只做轻量 `need-report` 检测，不重复上报
+- 自建控制器约定：`network_id` 前 10 位 hex = moon world id；join 时自动 `zerotier-cli orbit <moon_id> <moon_id>`
+- `cpe-zt-identity sync`：U-Boot `cpe_zt_secret` ↔ UCI ↔ `identity.secret`
+- `/etc/init.d/zerotier` 读取 `zerotier.cpe_maint`（`enabled`/`secret`/`join`）
+- `zt_health_check`（cped 周期）：补链、校验 runtime join、无 port 带冷却 restart；**不再**每周期 commit zerotier UCI
 - `cped` 后台 `cpe-maint-report`：无 `join` 时向 API 注册并写入 UCI，再 `zerotier reload`
 - 不在 luci-app-CPE 界面显示；服务端配置 Central 网络
 
@@ -108,7 +113,9 @@ make package/luci-app-CPE/compile V=s
 
 - **不装** `luci-app-opkg`：`feeds/luci/collections/luci{,-nginx,-ssl-nginx}` 已去掉对 opkg 的依赖；`opkg` 命令仍保留供 `cpe-update` 使用
 - **勿选** `luci-i18n-opkg-zh-cn`（依赖 `luci-app-opkg`）；可参考 `files/cpe-firmware.config` 写入 defconfig
-- **隐藏** LuCI「SSH Access」「SSH-Keys」：在 SDK 内定制 `feeds/luci/modules/luci-mod-system/.../luci-mod-system.json`（**不由** `luci-app-CPE` 覆盖，避免与 `luci-mod-system` 包冲突）
+- **隐藏** LuCI「SSH Access」「SSH-Keys」：定制 `feeds/luci/modules/luci-mod-system/.../luci-mod-system.json`
+- **精简**「备份 / 刷写固件」为仅刷写：定制 `luci-mod-system.json` 菜单标题 + `htdocs/.../view/system/flash.js`（隐藏备份、恢复、保存 mtdblock、配置列表）
+- 以上 **不由** `luci-app-CPE` ipk 覆盖，在 SDK feeds 中改（避免与 `luci-mod-system` 包冲突）
 
 ## 调试工具
 

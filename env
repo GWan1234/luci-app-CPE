@@ -6,7 +6,7 @@
 #   例 2026052300 = 2026-05-23 当日第 1 包；2026052301 = 同日后第 2 包
 #   日期变更后序号从 00 重新计（勿沿用上日序号）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052425
+CPE_PKG_VERSION=2026052453
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
@@ -28,13 +28,12 @@ CPE_FIREWALL_ZONE=wan
 CPE_DEFAULT_URL=https://cpe.gogogofuture.com
 CPE_API_USER_PATH=/api/v1/user
 
-# --- DNS（dnsmasq 分流，写入 /etc/dnsmasq.d/cpe-vpn.conf）---
+# --- DNS（dnsmasq 分流，写入 /tmp/dnsmasq.d/cpe-vpn.conf）---
 CPE_DNS_LOCAL_1=180.76.76.76
 CPE_DNS_REMOTE_1=8.8.8.8
-# 探测 WAN DNS 时用 baidu 解析结果经 ipinfo.io 校验是否为 CN
+# 探测 WAN DNS 时用 baidu 解析结果查 /etc/cpe_chnroutes 是否为国内
 CPE_DNS_PROBE_DOMAIN=www.baidu.com
 CPE_DNS_LOCAL_FALLBACK=180.76.76.76
-CPE_DNS_IPINFO_URL=https://ipinfo.io
 # 国内 DoH（阿里/腾讯纯 IP，供 cpe-dns-probe resolve / cpe_curl）
 CPE_DOH_ALI_HOST=dns.alidns.com
 CPE_DOH_ALI_IP=223.5.5.5
@@ -61,6 +60,10 @@ CPE_WG_HANDSHAKE_MAX_AGE=180
 CPE_MAIN_LOOP_SEC=30
 CPE_WATCHDOG_LOOP_SEC=10
 CPE_CURL_TIMEOUT=3
+# 校时/resolv 失败后重试间隔（秒）；stamp 正常后 cped 不再调用
+CPE_TIMESYNC_RETRY_SEC=300
+CPE_RESOLV_RETRY_SEC=300
+CPE_CRED_SYNC_SEC=60
 
 # --- LuCI ---
 CPE_LUCI_MENU=CPE
@@ -81,9 +84,15 @@ CPE_DEFAULT_USERNAME=
 CPE_DEFAULT_PASSWORD=
 
 
-# --- ZeroTier 维护网（network_id 由 cpe-maint-report 向云端注册获取，不在 env 固化）---
+# --- ZeroTier 维护网 ---
 CPE_ZT_UCI_SECTION=cpe_maint
 CPE_MAINT_REPORT_PATH=/api/v1/cpe/register
+# 打包预置维护网 ID（仅用于加网；U-Boot 仅在 network_id 变化时写入）
+CPE_ZT_NETWORK=2029c7e47582cf45
+
+# 向 API 同步维护网 network_id 的间隔（秒）；启动后另会立即同步一次
+CPE_ZT_API_SYNC_SEC=3600
 
 # --- U-Boot 持久化（与 cpe_user/cpe_pass/url 同类）---
 CPE_UBOOT_ZT_SECRET_VAR=cpe_zt_secret
+CPE_UBOOT_ZT_NETWORK_VAR=cpe_zt_network

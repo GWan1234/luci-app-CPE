@@ -165,11 +165,24 @@ _sync() {
 }
 
 case "${1:-sync}" in
-	sync) _sync ;;
-	repair) _repair_uci_config ;;
+	sync)
+		(
+			flock -n 9 || exit 0
+			_sync
+		) 9>/tmp/cpe_cred.lock
+		;;
+	repair)
+		(
+			flock -n 9 || exit 0
+			_repair_uci_config
+		) 9>/tmp/cpe_cred.lock
+		;;
 	has)
-		_sync
-		_uci_has_credentials
+		(
+			flock -n 9 || exit 0
+			_sync
+			_uci_has_credentials
+		) 9>/tmp/cpe_cred.lock
 		;;
 	*)
 		echo "Usage: $0 sync|repair|has" >&2

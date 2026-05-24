@@ -4,6 +4,14 @@
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/procmgr.sh ] && . /usr/share/cpe/procmgr.sh
 
-_cpe_main_stop_all
-_cpe_cped_stop_all
-rm -f /tmp/cpe.spawn.lock 2>/dev/null
+_kill_pidfile() {
+	local f="$1" pid
+	pid=$(_cpe_read_pidfile "$f") || return 0
+	kill -9 "$pid" 2>/dev/null
+}
+
+_kill_pidfile "$CPE_MAIN_PIDFILE"
+_kill_pidfile "$CPED_PIDFILE"
+rm -f "$CPE_MAIN_PIDFILE" "$CPED_PIDFILE" "$CPE_MAIN_LOCK" "$CPED_LOCK" \
+	/tmp/cpe.spawn.lock 2>/dev/null
+_cpe_cleanup_legacy_lock

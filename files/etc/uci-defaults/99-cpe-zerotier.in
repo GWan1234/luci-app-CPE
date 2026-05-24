@@ -1,10 +1,9 @@
 #!/bin/sh
-# 首次安装：identity + UCI 段，由 OpenWrt zerotier init 按 join 启动（不调用 cpe-zerotier）
+# 首次安装：identity + UCI 段；ZT 加网/启动由 cped 异步完成（configure 须 <5s）
 
 [ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh
 
 [ -x /usr/sbin/cpe-zt-identity ] && /usr/sbin/cpe-zt-identity sync
-zt_reload
+zt_ensure_section 2>/dev/null || true
 
-rm -f /etc/cpe.env
 exit 0

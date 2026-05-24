@@ -21,15 +21,13 @@ wan_gateway() {
 	[ -n "$gw" ] && echo "$gw"
 }
 
-# 过滤非 DNS：回环、网关地址（DHCP 常把网关误作 DNS）
+# 过滤明显无效的 DNS（保留网关地址作 DNS，家庭路由常见）
 wan_dns_usable() {
-	local dns gw
-	gw=$(wan_gateway)
+	local dns
 	for dns in $(wan_dns_list); do
 		case "$dns" in
 			127.* | 0.0.0.0 | 255.* | ::*) continue ;;
 		esac
-		[ -n "$gw" ] && [ "$dns" = "$gw" ] && continue
 		echo "$dns"
 	done | awk '!seen[$0]++ { print }'
 }

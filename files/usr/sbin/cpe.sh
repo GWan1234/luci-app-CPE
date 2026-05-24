@@ -8,7 +8,9 @@
 
 CPE_UCI="${CPE_UCI:-cpe}"
 PID_FILE="${CPE_MAIN_PIDFILE:-/tmp/cpe.pid}"
-DNSMASQ_DROPIN="/etc/dnsmasq.d/cpe-vpn.conf"
+DNSMASQ_DROPIN="/tmp/dnsmasq.d/cpe-vpn.conf"
+DNSMASQ_DROPIN_LEGACY="/etc/dnsmasq.d/cpe-vpn.conf"
+DNSMASQ_APPLIED_STAMP="/tmp/cpe_dnsmasq.applied"
 SPLIT_ROUTES_STAMP="/tmp/cpe_split_routes.stamp"
 CHNROUTES_FETCH_STAMP="/tmp/cpe_chnroutes_fetch.stamp"
 RT_TABLES_FILE="/etc/iproute2/rt_tables"
@@ -41,7 +43,7 @@ _load_defaults() {
 	dns_local_fallback="${DNS_LOCAL_FALLBACK:-180.76.76.76}"
 }
 
-# 优先 WAN DNS，经 baidu + ipinfo 校验；失败则用后备 180.76.76.76
+# 优先 WAN DNS，经 baidu + chnroutes 校验；失败则用后备 180.76.76.76
 _probe_dns_local_1() {
 	local picked
 	[ -x /usr/sbin/cpe-dns-probe ] || return 0
@@ -382,7 +384,9 @@ _deletevpn() {
 	iptables -t nat -D PREROUTING -i "$lan_bridge" -p tcp --dport 53 \
 		-j DNAT --to "$dns_hijack_to" -m comment --comment "DNS-Hijack" 2>/dev/null
 
-	rm -f "$DNSMASQ_DROPIN" /tmp/cpe_dns_mode /tmp/dnsmasq.cpe.conf 2>/dev/null
+	rm -f "$DNSMASQ_DROPIN" "$DNSMASQ_DROPIN_LEGACY" "$DNSMASQ_APPLIED_STAMP" \
+		/tmp/cpe_dns_mode /tmp/dnsmasq.cpe.conf 2>/dev/null
+	_dnsmasq_cleanup_legacy
 	/etc/init.d/dnsmasq restart 2>/dev/null
 
 	_del_vpn_routes
@@ -665,10 +669,15 @@ EOF
 	echo "$tmp"
 }
 
+_dnsmasq_cleanup_legacy() {
+	rm -f "$DNSMASQ_DROPIN_LEGACY" 2>/dev/null
+	[ -f /etc/dnsmasq.conf ] || return 0
+	grep -q 'conf-dir=/etc/dnsmasq.d' /etc/dnsmasq.conf 2>/dev/null || return 0
+	sed -i '/^conf-dir=\/etc\/dnsmasq\.d$/d' /etc/dnsmasq.conf 2>/dev/null
+}
+
 _dnsmasq_apply() {
-	if /etc/init.d/dnsmasq reload 2>/dev/null; then
-		return 0
-	fi
+	# OpenWrt dnsmasq reload(SIGHUP) 不重读 conf-dir=/tmp/dnsmasq.d，须 restart
 	/etc/init.d/dnsmasq restart 2>/dev/null
 }
 
@@ -677,25 +686,27 @@ _dnsmasq_supports_split() {
 }
 
 _apply_dnsmasq() {
-	local tunnelall="$1" dnsleak="$2" tmpconf tmp_md5 dns_md5 last_mode mode_tag
-	mkdir -p /etc/dnsmasq.d
+	local tunnelall="$1" dnsleak="$2" tmpconf tmp_md5 dns_md5 last_mode mode_tag applied_md5
+	mkdir -p /tmp/dnsmasq.d
+	_dnsmasq_cleanup_legacy
 	tmpconf=$(_write_dnsmasq_conf "$tunnelall" "$dnsleak")
 	tmp_md5=$(md5sum "$tmpconf" | awk '{print $1}')
 	dns_md5=$(md5sum "$DNSMASQ_DROPIN" 2>/dev/null | awk '{print $1}')
+	applied_md5=$(cat "$DNSMASQ_APPLIED_STAMP" 2>/dev/null)
 	last_mode=$(cat /tmp/cpe_dns_mode 2>/dev/null)
 	mode_tag=$(_dns_mode_tag "$tunnelall" "$dnsleak")
-	if [ "$tmp_md5" != "$dns_md5" ] || [ "$last_mode" != "$mode_tag" ]; then
+	if [ "$tmp_md5" != "$dns_md5" ] || [ "$last_mode" != "$mode_tag" ] || [ "$tmp_md5" != "$applied_md5" ]; then
 		cp "$tmpconf" "$DNSMASQ_DROPIN"
 		echo "$mode_tag" > /tmp/cpe_dns_mode
-		grep -q '^conf-dir=' /etc/dnsmasq.conf 2>/dev/null || \
-			echo "conf-dir=/etc/dnsmasq.d" >> /etc/dnsmasq.conf
 		_dnsmasq_apply
+		echo "$tmp_md5" > "$DNSMASQ_APPLIED_STAMP"
 	fi
 }
 
 _apply_dnsmasq_bootstrap() {
-	local tmp="/tmp/dnsmasq.cpe.bootstrap.conf" tmp_md5 dns_md5
-	mkdir -p /etc/dnsmasq.d
+	local tmp="/tmp/dnsmasq.cpe.bootstrap.conf" tmp_md5 dns_md5 applied_md5
+	mkdir -p /tmp/dnsmasq.d
+	_dnsmasq_cleanup_legacy
 	_probe_dns_local_1
 	cat >"$tmp" <<EOF
 # cpe-vpn: bootstrap (wg handshake pending, no chnroutes split)
@@ -704,12 +715,13 @@ server=${dns_local_1}
 EOF
 	tmp_md5=$(md5sum "$tmp" 2>/dev/null | awk '{print $1}')
 	dns_md5=$(md5sum "$DNSMASQ_DROPIN" 2>/dev/null | awk '{print $1}')
-	if [ "$tmp_md5" != "$dns_md5" ] || [ "$(cat /tmp/cpe_dns_mode 2>/dev/null)" != "bootstrap:0:0" ]; then
+	applied_md5=$(cat "$DNSMASQ_APPLIED_STAMP" 2>/dev/null)
+	if [ "$tmp_md5" != "$dns_md5" ] || [ "$(cat /tmp/cpe_dns_mode 2>/dev/null)" != "bootstrap:0:0" ] || \
+		[ "$tmp_md5" != "$applied_md5" ]; then
 		cp "$tmp" "$DNSMASQ_DROPIN"
 		echo "bootstrap:0:0" > /tmp/cpe_dns_mode
-		grep -q '^conf-dir=' /etc/dnsmasq.conf 2>/dev/null || \
-			echo "conf-dir=/etc/dnsmasq.d" >> /etc/dnsmasq.conf
 		_dnsmasq_apply
+		echo "$tmp_md5" > "$DNSMASQ_APPLIED_STAMP"
 	fi
 }
 
@@ -816,6 +828,8 @@ _start() {
 	fi
 	_apply_uci_overrides
 	trap '_cpe_main_release_lock' INT TERM EXIT
+	# 启动即写入 cpe-vpn.conf 并 restart dnsmasq（不等到主循环/API）
+	_checkdns
 	while true; do
 		_apply_uci_overrides
 		_check_config
@@ -849,7 +863,7 @@ case "$action" in
 		;;
 	refresh_dns)
 		_apply_uci_overrides
-		rm -f /tmp/cpe_dns_probe.stamp /tmp/cpe_dns_local_selected
+		rm -f /tmp/cpe_dns_probe.stamp /tmp/cpe_dns_local_selected "$DNSMASQ_APPLIED_STAMP"
 		_refresh_dnsmasq
 		;;
 	probe_dns)

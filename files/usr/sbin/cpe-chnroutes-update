@@ -9,6 +9,7 @@ CHNROUTES_FAIL_STAMP="/tmp/cpe_chnroutes_fetch.fail"
 CHNROUTES_RETRY_SEC="${CPE_CHNROUTES_RETRY_SEC:-3600}"
 CHNROUTE_FILE="${CHNROUTE_FILE:-/etc/cpe_chnroutes}"
 CHNROUTES_API_PATH="${CHNROUTES_API_PATH:-/api/v1/cpe/chnroutes}"
+CHNROUTES_LOCK="${CPE_CHNROUTES_LOCK:-/tmp/cpe_chnroutes_update.lock}"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 
 _log() { echo "cpe-chnroutes-update: $*" >&2; }
@@ -91,14 +92,21 @@ _fetch_once() {
 	return 0
 }
 
-case "${1:-fetch}" in
-	fetch) _fetch_once ;;
-	force)
-		rm -f "$CHNROUTES_STAMP" "$CHNROUTES_FAIL_STAMP"
-		_fetch_once
-		;;
-	*)
-		echo "Usage: $0 [fetch|force]" >&2
-		exit 1
-		;;
-esac
+_run() {
+	case "${1:-fetch}" in
+		fetch) _fetch_once ;;
+		force)
+			rm -f "$CHNROUTES_STAMP" "$CHNROUTES_FAIL_STAMP"
+			_fetch_once
+			;;
+		*)
+			echo "Usage: $0 [fetch|force]" >&2
+			exit 1
+			;;
+	esac
+}
+
+(
+	flock -n 9 || exit 0
+	_run "$1"
+) 9>"$CHNROUTES_LOCK"

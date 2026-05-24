@@ -98,7 +98,7 @@ _check_update() {
 		_log "sha256 mismatch"
 		rm -f "$UPDATE_IPK"
 		return 2
-	}
+	fi
 
 	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
 

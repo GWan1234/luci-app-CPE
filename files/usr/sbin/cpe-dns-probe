@@ -1,19 +1,18 @@
 #!/bin/sh
-# 选择国内上游 DNS：优先 WAN(DHCP/静态)，用 www.baidu.com 解析 + ipinfo 归属校验
+# 选择国内上游 DNS：优先 WAN(DHCP/静态)，用 www.baidu.com 解析 + chnroutes 归属校验
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/doh-resolve.sh ] && . /usr/share/cpe/doh-resolve.sh
 [ -f /usr/share/cpe/wan-dns.sh ] && . /usr/share/cpe/wan-dns.sh
+[ -f /usr/share/cpe/chnroute-ip.sh ] && . /usr/share/cpe/chnroute-ip.sh
 
 . /lib/functions/network.sh
 
 DNS_PROBE_DOMAIN="${DNS_PROBE_DOMAIN:-www.baidu.com}"
 DNS_LOCAL_FALLBACK="${DNS_LOCAL_FALLBACK:-180.76.76.76}"
-DNS_IPINFO_URL="${DNS_IPINFO_URL:-https://ipinfo.io}"
 DNS_PROBE_CACHE="/tmp/cpe_dns_local_selected"
 DNS_PROBE_STAMP="/tmp/cpe_dns_probe.stamp"
 DNS_RESOLVE_CACHE="/tmp/cpe_host_resolve.cache"
-CURL_TIMEOUT="${CURL_TIMEOUT:-3}"
 CHNROUTE_FILE="${CHNROUTE_FILE:-/etc/cpe_chnroutes}"
 
 _log() { logger -t cpe-dns-probe "$*"; }
@@ -50,35 +49,14 @@ _resolve_a() {
 	[ -n "$ip" ] && echo "$ip"
 }
 
-# ipinfo.io/{ip}/country；失败返回 1（无输出）
-_ip_country_code() {
-	local ip="$1" code rc
-	[ -n "$ip" ] || return 1
-	command -v curl >/dev/null 2>&1 || return 1
-	code=$(curl -fsSL --connect-timeout "$CURL_TIMEOUT" --max-time 5 \
-		"${DNS_IPINFO_URL%/}/${ip}/country" 2>/dev/null | tr -d '[:space:]\r\n')
-	rc=$?
-	[ "$rc" -eq 0 ] && [ -n "$code" ] || return 1
-	echo "$code"
+_chnroutes_ready() {
+	[ -f "$CHNROUTE_FILE" ] && grep -qE '^[0-9]' "$CHNROUTE_FILE" 2>/dev/null
 }
 
-# 探测 ipinfo 是否可用（用已知国内 IP 试查）
-_ipinfo_reachable() {
-	local probe_ip code
-	probe_ip=$(_resolve_a "$DNS_LOCAL_FALLBACK" "$DNS_PROBE_DOMAIN")
-	[ -z "$probe_ip" ] && probe_ip="223.5.5.5"
-	code=$(_ip_country_code "$probe_ip") || return 1
-	[ -n "$code" ]
-}
-
-# 输出: china | foreign | ipinfo_fail
-_ip_geo_check() {
-	local ip="$1" code
-	code=$(_ip_country_code "$ip") || {
-		echo ipinfo_fail
-		return 0
-	}
-	[ "$code" = "CN" ] && echo china || echo foreign
+# 输出: china | foreign
+_ip_cn_check() {
+	local ip="$1"
+	chnroute_ip_in_cn "$ip" && echo china || echo foreign
 }
 
 _wan_dns_servers() {
@@ -93,7 +71,7 @@ _probe_stamp() {
 
 # 输出选中的国内上游 DNS（stdout）
 pick_dns_local() {
-	local stamp newstamp dns ip chosen reason geo
+	local newstamp dns ip chosen reason geo
 	chosen="$DNS_LOCAL_FALLBACK"
 	reason="fallback"
 
@@ -104,10 +82,8 @@ pick_dns_local() {
 		return 0
 	fi
 
-	if ! _ipinfo_reachable; then
-		chosen="$DNS_LOCAL_FALLBACK"
-		reason="ipinfo-unreachable"
-		_log "ipinfo unreachable, use fallback $chosen"
+	if ! _chnroutes_ready; then
+		_log "chnroutes missing, use fallback $chosen"
 		echo "$chosen" > "$DNS_PROBE_CACHE"
 		echo "$newstamp" > "$DNS_PROBE_STAMP"
 		echo "$chosen"
@@ -124,21 +100,15 @@ pick_dns_local() {
 			_log "skip $dns: cannot resolve $DNS_PROBE_DOMAIN"
 			continue
 		fi
-		geo=$(_ip_geo_check "$ip")
+		geo=$(_ip_cn_check "$ip")
 		case "$geo" in
 			china)
 				chosen="$dns"
-				reason="wan+baidu+CN($ip)"
-				break
-				;;
-			ipinfo_fail)
-				chosen="$DNS_LOCAL_FALLBACK"
-				reason="ipinfo-unreachable"
-				_log "ipinfo unreachable during check, use fallback $chosen"
+				reason="wan+baidu+cn($ip)"
 				break
 				;;
 			*)
-				_log "skip $dns: $DNS_PROBE_DOMAIN -> $ip not CN"
+				_log "skip $dns: $DNS_PROBE_DOMAIN -> $ip not in chnroutes"
 				;;
 		esac
 	done

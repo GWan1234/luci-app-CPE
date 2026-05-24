@@ -153,11 +153,11 @@ _cpe_kill_duplicate_mains() {
 }
 
 _cpe_main_stop_all() {
-	local pid
+	local pid wait="${CPE_KILL_WAIT_SEC:-1}"
 	for pid in $(_cpe_main_pids); do
 		kill "$pid" 2>/dev/null
 	done
-	sleep 1
+	[ "$wait" != "0" ] && sleep "$wait"
 	for pid in $(_cpe_main_pids); do
 		kill -9 "$pid" 2>/dev/null
 	done
@@ -207,11 +207,11 @@ _cpe_kill_duplicate_cped() {
 }
 
 _cpe_cped_stop_all() {
-	local pid
+	local pid wait="${CPE_KILL_WAIT_SEC:-1}"
 	for pid in $(_cpe_cped_pids); do
 		kill "$pid" 2>/dev/null
 	done
-	sleep 1
+	[ "$wait" != "0" ] && sleep "$wait"
 	for pid in $(_cpe_cped_pids); do
 		kill -9 "$pid" 2>/dev/null
 	done
@@ -224,15 +224,12 @@ _cpe_main_ensure_running() {
 
 	_cpe_main_alive && return 0
 
-	while [ "$i" -lt 15 ]; do
-		if flock -n "$spawn_lock" sh -c '
+	while [ "$i" -lt 8 ]; do
+		flock -n "$spawn_lock" sh -c '
 			. /usr/share/cpe/procmgr.sh 2>/dev/null
 			_cpe_main_alive && exit 0
 			[ -x /usr/sbin/cpe ] && /usr/sbin/cpe start >/dev/null 2>&1 &
-			sleep 1
-		' 2>/dev/null; then
-			_cpe_main_alive && return 0
-		fi
+		' 2>/dev/null || true
 		_cpe_main_alive && return 0
 		sleep 1
 		i=$((i + 1))
@@ -246,3 +243,13 @@ _cpe_pick_main_pid() { _cpe_main_pids | sort -n | head -1; }
 _cpe_acquire_start_lock() { _cpe_main_acquire_lock; }
 _cpe_release_start_lock() { _cpe_main_release_lock; }
 _cpe_start_lock_held() { _cpe_main_alive; }
+
+# flock -n 单实例执行；锁被占用则静默跳过（exit 0）
+_cpe_flock_run() {
+	local lock="$1"
+	shift
+	(
+		flock -n 9 || exit 0
+		"$@"
+	) 9>"$lock"
+}

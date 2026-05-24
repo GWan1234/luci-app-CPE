@@ -11,7 +11,7 @@ ZT_DATA_DIR="${ZT_DATA_DIR:-/var/lib/zerotier-one_${ZT_UCI_SECTION}}"
 [ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
 [ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh
 REPORT_PATH="${CPE_MAINT_REPORT_PATH:-/api/v1/cpe/register}"
-REGISTRY="/tmp/cpe_maint_reported"
+REPORT_STATE="/tmp/cpe_maint_report.state"
 REPORT_LOCK="/tmp/cpe_maint_report.lock"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
 CURL_LAST_HTTP=0
@@ -107,15 +107,16 @@ _zt_reset_maint() {
 		uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
 		uci commit zerotier 2>/dev/null
 	fi
-	rm -f "$REGISTRY"
-	zt_reload
+	rm -f "$REPORT_STATE" /tmp/cpe_zt.join.stamp
+	zt_join_saved_network 2>/dev/null
 }
 
 _uci_set_network() {
 	local net="$1"
 	[ -n "$net" ] || return 1
 	zt_set_join "$net"
-	zt_reload
+	zt_persist_network "$net"
+	zt_apply_join
 }
 
 # network_id 变化：leave 旧网再加入新网
@@ -126,14 +127,9 @@ _zt_apply_network() {
 	if [ -n "$old" ] && [ "$old" != "$new" ]; then
 		_zt_leave_network "$old"
 		_log "network changed: left $old, joining $new"
-		rm -f "$REGISTRY"
+		rm -f "$REPORT_STATE"
 	fi
 	_uci_set_network "$new"
-}
-
-_bootstrap_maint() {
-	[ -x /usr/sbin/cpe-timesync ] && /usr/sbin/cpe-timesync
-	[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
 }
 
 _with_report_lock() {
@@ -143,14 +139,13 @@ _with_report_lock() {
 	) 9>"$REPORT_LOCK"
 }
 
-_enroll_network() {
+# POST 注册 API，成功时输出 network_id
+_fetch_network_id_from_api() {
 	local base_url username password node_id body url code net
 	local enable vpname
 
-	_bootstrap_maint
 	command -v jq >/dev/null 2>&1 || return 1
 	command -v curl >/dev/null 2>&1 || return 1
-	command -v zerotier-cli >/dev/null 2>&1 || return 1
 	_has_credentials || return 1
 
 	node_id=$(_zt_node_id)
@@ -177,9 +172,7 @@ _enroll_network() {
 	if ! _curl_post "$url" "$body"; then
 		if _http_api_gone; then
 			_zt_reset_maint
-			_log "register API HTTP $CURL_LAST_HTTP, cleared maint network"
-		else
-			_log "enroll failed HTTP ${CURL_LAST_HTTP:-timeout}: $url"
+			_log "register API HTTP $CURL_LAST_HTTP, cleared maint join (env kept)"
 		fi
 		return 1
 	fi
@@ -187,35 +180,87 @@ _enroll_network() {
 	code=$(echo "$CURL_LAST_BODY" | jq -r '.code // 0')
 	net=$(echo "$CURL_LAST_BODY" | jq -r '.network_id // empty')
 	if [ "$code" != "200" ] || [ -z "$net" ]; then
-		_log "enroll rejected: $(echo "$CURL_LAST_BODY" | jq -r '.msg // .')"
+		_log "register rejected: $(echo "$CURL_LAST_BODY" | jq -r '.msg // .')"
+		return 1
+	fi
+	echo "$net"
+	return 0
+}
+
+# 先用本地 env 加网，再向 API 拉取最新 network_id 并跟进变更
+_sync_network_from_api() {
+	local net cur
+
+	[ -x /usr/sbin/cpe-zt-identity ] && /usr/sbin/cpe-zt-identity sync 2>/dev/null
+	zt_join_saved_network 2>/dev/null
+
+	if ! _has_credentials; then
+		zt_ensure_join_runtime 2>/dev/null
 		return 1
 	fi
 
+	net=$(_fetch_network_id_from_api) || {
+		zt_ensure_join_runtime 2>/dev/null
+		return 1
+	}
+
+	cur=$(_zt_network 2>/dev/null)
+	if [ -z "$cur" ]; then
+		cur=$(zt_get_saved_network 2>/dev/null)
+	fi
+
+	if [ -n "$cur" ] && [ "$cur" = "$net" ]; then
+		zt_ensure_join_runtime 2>/dev/null
+		return 0
+	fi
+
 	_zt_apply_network "$net"
-	_log "enrolled network $net for node $node_id"
+	_log "network_id synced from API: ${cur:-<none>} -> ${net}"
+	zt_ensure_join_runtime 2>/dev/null
 	return 0
+}
+
+_enroll_network() {
+	_sync_network_from_api
+}
+
+# 当前维护网状态：node_id:network_id:assigned_ip；无 IP 时返回 1
+_report_state_key() {
+	local node_id network_id ip
+	node_id=$(_zt_node_id) || return 1
+	network_id=$(_zt_network) || return 1
+	ip=$(_zt_assigned_ip) || return 1
+	[ -n "$node_id" ] && [ -n "$network_id" ] && [ -n "$ip" ] || return 1
+	echo "${node_id}:${network_id}:${ip}"
+}
+
+# 返回 0=与上次成功上报相同，无需再报
+_report_state_unchanged() {
+	local key last
+	key=$(_report_state_key) || return 1
+	last=$(cat "$REPORT_STATE" 2>/dev/null)
+	[ -n "$last" ] && [ "$last" = "$key" ]
 }
 
 _report_once() {
 	local base_url username password node_id network_id ip body url key code
 	local enable vpname
 
+	command -v zerotier-cli >/dev/null 2>&1 || return 1
+	key=$(_report_state_key) || return 1
+	if _report_state_unchanged; then
+		return 0
+	fi
+
 	_has_credentials || return 1
 	command -v jq >/dev/null 2>&1 || return 1
 	command -v curl >/dev/null 2>&1 || return 1
-	command -v zerotier-cli >/dev/null 2>&1 || return 1
 
 	username=$(_config_get username)
 	password=$(_config_get password)
-	node_id=$(_zt_node_id)
-	network_id=$(_zt_network)
-	ip=$(_zt_assigned_ip)
-	[ -n "$node_id" ] && [ -n "$network_id" ] && [ -n "$ip" ] || return 1
-
-	key="${node_id}:${network_id}:${ip}"
-	if [ -f "$REGISTRY" ] && grep -qF "$key" "$REGISTRY" 2>/dev/null; then
-		return 0
-	fi
+	node_id=${key%%:*}
+	network_id=$(echo "$key" | cut -d: -f2)
+	ip=${key##*:}
 
 	enable=$(_config_get enable)
 	[ -z "$enable" ] && enable=1
@@ -250,20 +295,16 @@ _report_once() {
 		_log "report rejected: $(echo "$CURL_LAST_BODY" | jq -r '.msg // .')"
 		return 1
 	fi
-	echo "$key" >> "$REGISTRY"
+	echo "$key" > "$REPORT_STATE"
 	_log "reported $node_id $network_id $ip"
 	return 0
 }
 
 _run() {
-	if ! _has_credentials; then
-		return 1
-	fi
-	_bootstrap_maint
-	if ! _zt_network >/dev/null 2>&1; then
-		_enroll_network
-		# 已拿到 network_id 即可；完整上报需 ZT IP，不阻塞 enroll
-	fi
+	zt_join_saved_network 2>/dev/null
+	zt_ensure_join_runtime 2>/dev/null
+	_report_state_unchanged && return 0
+	_has_credentials || return 1
 	_report_once
 }
 
@@ -271,16 +312,24 @@ case "${1:-report}" in
 	report|run)
 		_with_report_lock _run
 		;;
+	need-report)
+		_report_state_key >/dev/null 2>&1 || exit 1
+		_report_state_unchanged && exit 1
+		exit 0
+		;;
+	sync-network)
+		_with_report_lock _sync_network_from_api
+		;;
 	enroll)
 		_sync_credentials || true
 		_has_credentials || exit 1
-		_with_report_lock _enroll_network
+		_with_report_lock _sync_network_from_api
 		;;
 	reset)
-		_zt_reset_maint
+		_with_report_lock _zt_reset_maint
 		;;
 	*)
-		echo "Usage: $0 report|run|enroll|reset" >&2
+		echo "Usage: $0 report|run|need-report|sync-network|enroll|reset" >&2
 		exit 2
 		;;
 esac

@@ -31,18 +31,30 @@ _uci_secret() {
 	_trim "$(uci -q get "zerotier.${ZT_UCI_SECTION}.secret" 2>/dev/null)"
 }
 
+_identity_on_disk() {
+	[ -f "${ZT_DATA_DIR}/identity.secret" ] && _trim "$(cat "${ZT_DATA_DIR}/identity.secret" 2>/dev/null)"
+}
+
 _apply_secret() {
-	local sec="$1"
+	local sec="$1" cur idisk
 	[ -n "$sec" ] || return 1
+	cur=$(_uci_secret)
+	idisk=$(_identity_on_disk)
 	if ! uci -q get "zerotier.${ZT_UCI_SECTION}" >/dev/null 2>&1; then
 		uci set "zerotier.${ZT_UCI_SECTION}=zerotier"
+		cur=""
 	fi
 	uci set "zerotier.${ZT_UCI_SECTION}.enabled=1"
-	uci set "zerotier.${ZT_UCI_SECTION}.secret=${sec}"
-	uci commit zerotier
+	# 仅 secret 变化时 commit，避免 procd 反复 reload zerotier
+	if [ "$cur" != "$sec" ]; then
+		uci set "zerotier.${ZT_UCI_SECTION}.secret=${sec}"
+		uci commit zerotier
+	fi
 	mkdir -p "$ZT_DATA_DIR"
-	echo "$sec" > "${ZT_DATA_DIR}/identity.secret"
-	rm -f "${ZT_DATA_DIR}/identity.public"
+	if [ "$idisk" != "$sec" ]; then
+		echo "$sec" > "${ZT_DATA_DIR}/identity.secret"
+		rm -f "${ZT_DATA_DIR}/identity.public"
+	fi
 	return 0
 }
 
@@ -50,6 +62,9 @@ _restore() {
 	local boot uci_sec
 	boot=$(_fw_get "$UBOOT_VAR")
 	if [ -n "$boot" ]; then
+		if [ "$(_uci_secret)" = "$boot" ] && [ "$(_identity_on_disk)" = "$boot" ]; then
+			return 0
+		fi
 		_apply_secret "$boot"
 		logger -t cpe-zt-identity "restored identity from U-Boot"
 		return 0
@@ -70,11 +85,24 @@ _persist() {
 }
 
 case "${1:-sync}" in
-	restore) _restore ;;
-	persist) _persist ;;
+	restore)
+		(
+			flock -n 9 || exit 0
+			_restore
+		) 9>/tmp/cpe_zt_identity.lock
+		;;
+	persist)
+		(
+			flock -n 9 || exit 0
+			_persist
+		) 9>/tmp/cpe_zt_identity.lock
+		;;
 	sync)
-		_restore
-		_persist
+		(
+			flock -n 9 || exit 0
+			_restore
+			_persist
+		) 9>/tmp/cpe_zt_identity.lock
 		;;
 	*)
 		echo "Usage: $0 restore|persist|sync" >&2

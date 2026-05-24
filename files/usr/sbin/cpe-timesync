@@ -1,16 +1,38 @@
 #!/bin/sh
 # 校时入口：HTTP Date 优先，不依赖 sysntpd 常驻
 
+[ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/timesync.sh ] && . /usr/share/cpe/timesync.sh
 
+TIMESYNC_LOCK="${CPE_TIMESYNC_LOCK:-/tmp/cpe_timesync.lock}"
+
+_run() {
+	case "${1:-}" in
+		force) cpe_timesync force ;;
+		""|sync) cpe_timesync ;;
+		*)
+			echo "Usage: $0 [sync|force|status]" >&2
+			exit 2
+			;;
+	esac
+}
+
 case "${1:-}" in
-	force) cpe_timesync force ;;
 	status)
 		echo "year=$(date +%Y 2>/dev/null)"
 		echo "need_sync=$(_need_sync && echo 1 || echo 0)"
 		echo "stamp=$([ -f "$CPE_TIMESYNC_STAMP" ] && echo ok || echo missing)"
 		;;
-	""|sync) cpe_timesync ;;
+	force|""|sync)
+		_mode="${1:-sync}"
+		flock -n "$TIMESYNC_LOCK" sh -c '
+			. /usr/share/cpe/timesync.sh 2>/dev/null
+			case "$1" in
+				force) cpe_timesync force ;;
+				*) cpe_timesync ;;
+			esac
+		' sh "$_mode" || exit 0
+		;;
 	*)
 		echo "Usage: $0 [sync|force|status]" >&2
 		exit 2

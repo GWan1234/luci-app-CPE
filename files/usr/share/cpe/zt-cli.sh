@@ -78,3 +78,49 @@ zt_network_joined() {
 	zt_cli listnetworks 2>/dev/null | awk -v n="$net" \
 		'$2 == "listnetworks" && $3 == n { found=1 } END { exit !found }'
 }
+
+# 自建控制器约定：network_id（16 位 hex）前 10 位 = moon world id
+zt_moon_id_from_network() {
+	local net="$1" moon
+	net=$(echo "$net" | tr 'A-Z' 'a-z' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	moon=$(echo "$net" | awk '/^[0-9a-f]{16}$/ { print substr($0, 1, 10); exit }')
+	[ -n "$moon" ] || return 1
+	echo "$moon"
+	return 0
+}
+
+zt_moon_orbited() {
+	local moon_id="$1"
+	[ -n "$moon_id" ] || return 1
+	zt_cli listmoons 2>/dev/null | grep -qi "$moon_id" && return 0
+	zt_cli peers 2>/dev/null | awk -v m="$moon_id" \
+		'$1 == m && $4 == "MOON" { found=1 } END { exit !found }'
+}
+
+# zerotier-cli orbit <moon_id> <seed>；seed 与 moon_id 相同（自建 moon 约定）
+zt_orbit_moon() {
+	local net="$1" moon_id stamp
+	moon_id=$(zt_moon_id_from_network "$net") || return 1
+	stamp="/tmp/cpe_zt.moon.stamp"
+	if [ "$(cat "$stamp" 2>/dev/null)" = "$moon_id" ] && zt_moon_orbited "$moon_id"; then
+		return 0
+	fi
+	zt_wait_ready 15 || return 1
+	if zt_moon_orbited "$moon_id"; then
+		echo "$moon_id" > "$stamp"
+		return 0
+	fi
+	if zt_cli orbit "$moon_id" "$moon_id" 2>/dev/null | grep -q '^200 orbit'; then
+		echo "$moon_id" > "$stamp"
+		logger -t cpe-zt "orbited moon ${moon_id} (network ${net})"
+		return 0
+	fi
+	return 1
+}
+
+zt_deorbit_moon() {
+	local moon_id="$1"
+	[ -n "$moon_id" ] || return 1
+	zt_cli deorbit "$moon_id" 2>/dev/null
+	rm -f /tmp/cpe_zt.moon.stamp
+}

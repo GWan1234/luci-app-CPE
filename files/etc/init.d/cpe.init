@@ -12,15 +12,14 @@ VPNAME="${VPNAME:-cpe}"
 DAEMON_BIN="/usr/sbin/${CPE_DAEMON}"
 
 start() {
-	[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh && zt_firewall_strip
 	[ -x "$DAEMON_BIN" ] || return 1
-	# 仅启动看门狗；cpe 主循环由 cped 单实例拉起
+	# 重初始化（校时/ZT/API）由 cped 首次循环完成；此处仅拉起看门狗
 	"$DAEMON_BIN" start >/dev/null 2>&1 &
 }
 
 stop() {
+	# 包升级/重启仅结束进程；完整拆 VPN 请用 /usr/sbin/cpe stop
 	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
-	[ -x /usr/sbin/cpe ] && /usr/sbin/cpe stop 2>/dev/null
 }
 
 reload() {

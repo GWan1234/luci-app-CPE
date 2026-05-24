@@ -36,7 +36,9 @@ define Build/Prepare
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/usr/lib/lua/luci/model/cbi
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/usr/lib/lua/luci/view/cpe
 	$(CP) ./files/usr/share/cpe/defaults.sh.in $(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
-	$(SED) 's|@CPE_MAINT_REPORT_PATH@|$(CPE_MAINT_REPORT_PATH)|g' \
+	$(SED) 's|@CPE_MAINT_REPORT_PATH@|$(CPE_MAINT_REPORT_PATH)|g; \
+		s|@CPE_ZT_NETWORK@|$(CPE_ZT_NETWORK)|g; \
+		s|@CPE_ZT_API_SYNC_SEC@|$(CPE_ZT_API_SYNC_SEC)|g' \
 		$(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	$(CP) ./files/usr/share/cpe/procmgr.sh $(CPE_STAGING_DIR)/usr/share/cpe/procmgr.sh
 	$(CP) ./files/usr/share/cpe/doh-resolve.sh $(CPE_STAGING_DIR)/usr/share/cpe/doh-resolve.sh
@@ -45,6 +47,7 @@ define Build/Prepare
 	$(CP) ./files/usr/share/cpe/zt-cli.sh $(CPE_STAGING_DIR)/usr/share/cpe/zt-cli.sh
 	$(CP) ./files/usr/share/cpe/zt-uci.sh $(CPE_STAGING_DIR)/usr/share/cpe/zt-uci.sh
 	$(CP) ./files/usr/share/cpe/wan-dns.sh $(CPE_STAGING_DIR)/usr/share/cpe/wan-dns.sh
+	$(CP) ./files/usr/share/cpe/chnroute-ip.sh $(CPE_STAGING_DIR)/usr/share/cpe/chnroute-ip.sh
 	$(CP) ./files/usr/share/cpe/resolv-guard.sh $(CPE_STAGING_DIR)/usr/share/cpe/resolv-guard.sh
 	$(CP) ./files/usr/sbin/cpe-timesync $(CPE_STAGING_DIR)/usr/sbin/cpe-timesync
 	$(CP) ./files/usr/sbin/cpe-resolv-guard $(CPE_STAGING_DIR)/usr/sbin/cpe-resolv-guard
@@ -126,23 +129,12 @@ define Package/$(PKG_NAME)/postinst
 	uci -q delete cpe.@default[0].testmode 2>/dev/null
 	uci -q delete cpe.@default[0].ipmode 2>/dev/null
 	uci commit cpe 2>/dev/null || true
-	[ -x /usr/sbin/cpe-zt-identity ] && /usr/sbin/cpe-zt-identity sync
-	[ -f /usr/share/cpe/zt-uci.sh ] && . /usr/share/cpe/zt-uci.sh && zt_reload
-	[ -f /etc/uci-defaults/98-cpe-luci-lockdown ] && (. /etc/uci-defaults/98-cpe-luci-lockdown)
-	[ -x /usr/sbin/cpe-timesync ] && /usr/sbin/cpe-timesync
-	[ -x /usr/sbin/cpe-resolv-guard ] && /usr/sbin/cpe-resolv-guard check
-	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync
-	( [ -x /usr/sbin/cpe-maint-report ] && /usr/sbin/cpe-maint-report report ) >/dev/null 2>&1 &
-	[ -f /etc/uci-defaults/97-cpe-restore-dropbear ] && (. /etc/uci-defaults/97-cpe-restore-dropbear)
 	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
-	/etc/init.d/$(CPE_SERVICE) enable 2>/dev/null || true
-	/etc/init.d/$(CPE_SERVICE) start 2>/dev/null || true
 	rm -f /etc/cpe.env /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1
 endef
 
 define Package/$(PKG_NAME)/postrm
-	/etc/init.d/$(CPE_SERVICE) stop 2>/dev/null || true
-	rm -f /tmp/luci-indexcache >/dev/null 2>&1
+	rm -f /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1
 endef
 
 $(eval $(call BuildPackage,$(PKG_NAME)))

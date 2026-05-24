@@ -62,7 +62,7 @@ _print_status() {
 	echo "========== main (wg) =========="
 	ip route show | grep -E "${VPNAME}|0.0.0.0/1|128.0.0.0/1" | head -6
 	echo "========== dnsmasq dropin =========="
-	[ -f /etc/dnsmasq.d/cpe-vpn.conf ] && head -8 /etc/dnsmasq.d/cpe-vpn.conf || echo "(none)"
+	[ -f /tmp/dnsmasq.d/cpe-vpn.conf ] && head -8 /tmp/dnsmasq.d/cpe-vpn.conf || echo "(none)"
 	echo "========== ping =========="
 	ping -c 1 -W 2 223.5.5.5 >/dev/null 2>&1 && echo "223.5.5.5 (cn): OK" || echo "223.5.5.5: FAIL"
 	ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 && echo "8.8.8.8 (abroad): OK" || echo "8.8.8.8: FAIL"
