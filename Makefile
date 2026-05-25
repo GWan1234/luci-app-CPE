@@ -36,13 +36,14 @@ define Build/Prepare
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/usr/lib/lua/luci/model/cbi
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/usr/lib/lua/luci/view/cpe
 	$(CP) ./files/usr/share/cpe/defaults.sh.in $(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
-	$(SED) 's|@CPE_MAINT_REPORT_PATH@|$(CPE_MAINT_REPORT_PATH)|g; \
+	$(SED) 's|@CPE_DOH_FORCE_HOSTS@|$(CPE_DOH_FORCE_HOSTS)|g; \
+		s|@CPE_MAINT_REPORT_PATH@|$(CPE_MAINT_REPORT_PATH)|g; \
 		s|@CPE_ZT_NETWORK@|$(CPE_ZT_NETWORK)|g; \
 		s|@CPE_ZT_API_SYNC_SEC@|$(CPE_ZT_API_SYNC_SEC)|g; \
 		s|@CPE_GITHUB_REPO@|$(CPE_GITHUB_REPO)|g; \
 		s|@CPE_GITHUB_MIRROR@|$(CPE_GITHUB_MIRROR)|g; \
 		s|@CPE_GITHUB_RELEASE_MANIFEST@|$(CPE_GITHUB_RELEASE_MANIFEST)|g; \
-		s|@CPE_GITHUB_RAW_MANIFEST@|$(CPE_GITHUB_RAW_MANIFEST)|g' \
+		s|@CPE_GITHUB_MANIFEST_PATH@|$(CPE_GITHUB_MANIFEST_PATH)|g' \
 		$(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	$(CP) ./files/usr/share/cpe/procmgr.sh $(CPE_STAGING_DIR)/usr/share/cpe/procmgr.sh
 	$(CP) ./files/usr/share/cpe/doh-resolve.sh $(CPE_STAGING_DIR)/usr/share/cpe/doh-resolve.sh

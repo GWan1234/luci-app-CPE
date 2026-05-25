@@ -4,7 +4,7 @@
 # --- 软件包元数据 ---
 # 版本号规则见 VERSION.md（前 8 位日期 YYYYMMDD + 后 2 位当日序号 00–99，次日归零）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052502
+CPE_PKG_VERSION=2026052503
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
@@ -39,6 +39,8 @@ CPE_DOH_ALI_IP2=223.6.6.6
 CPE_DOH_TENCENT_HOST=doh.pub
 CPE_DOH_TENCENT_IP=119.29.29.29
 CPE_DOH_TENCENT_IP2=119.28.28.28
+# GitHub 加速域名：仅 DoH 解析，避免本地 DNS 污染导致无法访问
+CPE_DOH_FORCE_HOSTS=gh-proxy.com,ghfast.top,ghproxy.net,mirror.ghproxy.com
 CPE_DNS_TEST_DOMAIN=www.google.com
 CPE_DNS_TEST_UPSTREAM=8.8.8.8
 
@@ -73,9 +75,9 @@ CPE_AUTO_UPDATE=1
 CPE_GITHUB_REPO=hk59775634/luci-app-CPE
 # 国内加速前缀（直连 GitHub 失败时可换 ghproxy.net、mirror.ghproxy.com 等）
 # 仅填加速前缀 + https://github.com；仓库路径用 CPE_GITHUB_REPO
-# manifest 走 raw/main/manifest/version.json；ipk 走 releases/download/v<版本>（gh-proxy 不支持 latest/download）
+# manifest 走 blob/main/release/version.json（gh-proxy 对 raw/ 常 403）；ipk 走 releases/download/v<版本>
 CPE_GITHUB_MIRROR=https://gh-proxy.com/https://github.com
-CPE_GITHUB_RAW_MANIFEST=main/manifest/version.json
+CPE_GITHUB_MANIFEST_PATH=main/release/version.json
 CPE_GITHUB_RELEASE_MANIFEST=version.json
 CPE_UPDATE_MANIFEST=/software/cpe/version.json
 CPE_UPDATE_CHECK_SEC=3600

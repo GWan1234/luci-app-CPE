@@ -28,13 +28,50 @@ cpe_url_port() {
 	fi
 }
 
-# 解析主机 A 记录（DoH 优先，见 cpe-dns-probe）
+# 须仅用 DoH 解析的域名（防 DNS 污染），逗号分隔，可在 env 覆盖
+_cpe_host_requires_doh() {
+	local host="$1" entry
+	host=$(echo "$host" | tr '[:upper:]' '[:lower:]')
+	for entry in $(echo "${CPE_DOH_FORCE_HOSTS:-gh-proxy.com}" | tr ',' ' '); do
+		entry=$(echo "$entry" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+		[ -z "$entry" ] && continue
+		[ "$host" = "$entry" ] && return 0
+		case "$host" in
+			*."${entry}") return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# 仅国内 DoH（阿里/腾讯），不走 WAN/系统 DNS
+cpe_resolve_host_via_doh() {
+	local host="$1" ip
+	[ -n "$host" ] || return 1
+	case "$host" in
+		[0-9]*.[0-9]*.[0-9]*.[0-9]*) echo "$host"; return 0 ;;
+	esac
+	if [ -x /usr/sbin/cpe-dns-probe ]; then
+		ip=$(/usr/sbin/cpe-dns-probe doh "$host" 2>/dev/null)
+		[ -n "$ip" ] && echo "$ip" && return 0
+	fi
+	if command -v doh_resolve_host >/dev/null 2>&1; then
+		ip=$(doh_resolve_host "$host")
+		[ -n "$ip" ] && echo "$ip" && return 0
+	fi
+	return 1
+}
+
+# 解析主机 A 记录：加速域名强制 DoH；其余 DoH 优先再 WAN（见 cpe-dns-probe resolve）
 cpe_resolve_host() {
 	local host="$1"
 	[ -n "$host" ] || return 1
 	case "$host" in
 		[0-9]*.[0-9]*.[0-9]*.[0-9]*) echo "$host"; return 0 ;;
 	esac
+	if _cpe_host_requires_doh "$host"; then
+		cpe_resolve_host_via_doh "$host" && return 0
+		return 1
+	fi
 	if [ -x /usr/sbin/cpe-dns-probe ]; then
 		/usr/sbin/cpe-dns-probe resolve "$host" 2>/dev/null && return 0
 	fi
@@ -51,16 +88,26 @@ cpe_curl_resolve_args() {
 	echo "--resolve ${host}:${port}:${ip}"
 }
 
-# 用法: cpe_curl "$url" [curl 选项...]（优先 DoH + --resolve，失败则直连）
+# 用法: cpe_curl "$url" [curl 选项...]（优先 DoH + --resolve；加速域名禁止污染 DNS 直连）
 cpe_curl() {
-	local url="$1" resolve
+	local url="$1" resolve host
 	[ -n "$url" ] || return 1
 	shift
+	host=$(cpe_url_host "$url")
 	resolve=$(cpe_curl_resolve_args "$url")
+	if _cpe_host_requires_doh "$host"; then
+		if [ -z "$resolve" ]; then
+			logger -t cpe-curl "DoH required for ${host}, resolve failed (no direct fallback)"
+			return 1
+		fi
+		# shellcheck disable=SC2086
+		curl $resolve "$@" "$url"
+		return $?
+	fi
 	if [ -n "$resolve" ]; then
 		# shellcheck disable=SC2086
 		curl $resolve "$@" "$url" && return 0
-		logger -t cpe-curl "DoH resolve failed for $(cpe_url_host "$url"), fallback direct"
+		logger -t cpe-curl "DoH resolve failed for ${host}, fallback direct"
 	fi
 	curl "$@" "$url"
 }

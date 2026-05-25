@@ -81,10 +81,10 @@ Release 资源目录即 GitHub 的 **Release 附件**（非仓库内子目录）
 
 | 资源 | 拼接规则（示例） |
 |------|------------------|
-| manifest | `{MIRROR}/{REPO}/raw/main/manifest/version.json` |
+| manifest | `{MIRROR}/{REPO}/blob/main/release/version.json` |
 | ipk | `{MIRROR}/{REPO}/releases/download/v{版本}/luci-app-CPE_{版本}_all.ipk` |
 
-说明：[gh-proxy.com](https://gh-proxy.com) **不支持** `releases/latest/download`，须用 **raw manifest** 取版本号，再拼 **带 tag** 的 Release 路径。
+说明：[gh-proxy.com](https://gh-proxy.com) 对 `raw/` 常返回 **403**，请用 **`blob/`** 拉 manifest；且 **不支持** `releases/latest/download`，ipk 须带 tag 路径。访问加速域名时 **`cpe_curl` 强制 DoH 解析**（`CPE_DOH_FORCE_HOSTS`），DoH 失败不会回退本地污染 DNS。
 
 ### 4. 校验
 
@@ -93,8 +93,8 @@ MIRROR=https://gh-proxy.com/https://github.com
 REPO=hk59775634/luci-app-CPE
 VER=2026052502
 
-# manifest（raw，加速站可用）
-curl -fsSL "${MIRROR}/${REPO}/raw/main/manifest/version.json"
+# manifest（blob，gh-proxy 可用）
+curl -fsSL "${MIRROR}/${REPO}/blob/main/release/version.json"
 
 # ipk（带 tag v${VER}）
 curl -fsSL -I "${MIRROR}/${REPO}/releases/download/v${VER}/luci-app-CPE_${VER}_all.ipk"

@@ -9,7 +9,7 @@ CPE_PKG_NAME="${CPE_PKG_NAME:-luci-app-CPE}"
 CPE_SERVICE="${CPE_SERVICE:-cpe}"
 UPDATE_MANIFEST="${CPE_UPDATE_MANIFEST:-/software/cpe/version.json}"
 GITHUB_RELEASE_MANIFEST="${CPE_GITHUB_RELEASE_MANIFEST:-version.json}"
-GITHUB_RAW_MANIFEST="${CPE_GITHUB_RAW_MANIFEST:-main/manifest/version.json}"
+GITHUB_MANIFEST_PATH="${CPE_GITHUB_MANIFEST_PATH:-${CPE_GITHUB_RAW_MANIFEST:-main/release/version.json}}"
 UPDATE_LOCK="/tmp/cpe_update.lock"
 UPDATE_IPK="/tmp/cpe_update.ipk"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
@@ -42,7 +42,7 @@ _release_tag() {
 	esac
 }
 
-# gh-proxy 等不支持 releases/latest/download，需 raw manifest + 带 tag 的 Release 路径
+# gh-proxy：manifest 用 blob/ 路径；ipk 用 releases/download/v<版本>（不支持 latest/download）
 _github_ipk_base() {
 	local ver="$1" mode="$2" prefix tag
 	prefix=$(_github_mirror_prefix) || return 1
@@ -77,19 +77,38 @@ _fetch_manifest() {
 		-fsSL 2>/dev/null
 }
 
-# 依次尝试：GitHub 加速 raw manifest → latest/download → base_url
+# 校验 manifest 为合法 JSON 且含 version/url/sha256
+_manifest_valid() {
+	local m="$1"
+	echo "$m" | jq -e '.version and .url and .sha256' >/dev/null 2>&1
+}
+
+# 依次尝试：GitHub 加速 blob → raw → latest/download → base_url
 _fetch_manifest_any() {
-	local prefix manifest
+	local prefix manifest path mode
 
 	prefix=$(_github_mirror_prefix)
 	if [ -n "$prefix" ]; then
-		manifest=$(_fetch_manifest "$prefix" "raw/${GITHUB_RAW_MANIFEST}") && {
-			_log "manifest ok (github mirror raw)"
-			echo "$manifest"
-			echo "github:tag"
-			return 0
-		}
-		manifest=$(_fetch_manifest "$prefix" "releases/latest/download/${GITHUB_RELEASE_MANIFEST}") && {
+		for mode in blob raw; do
+			manifest=$(_fetch_manifest "$prefix" "${mode}/${GITHUB_MANIFEST_PATH}") && \
+				_manifest_valid "$manifest" && {
+				_log "manifest ok (github mirror ${mode}/${GITHUB_MANIFEST_PATH})"
+				echo "$manifest"
+				echo "github:tag"
+				return 0
+			}
+		done
+		for path in blob/main/manifest/version.json raw/main/manifest/version.json; do
+			manifest=$(_fetch_manifest "$prefix" "$path") && \
+				_manifest_valid "$manifest" && {
+				_log "manifest ok (github mirror ${path})"
+				echo "$manifest"
+				echo "github:tag"
+				return 0
+			}
+		done
+		manifest=$(_fetch_manifest "$prefix" "releases/latest/download/${GITHUB_RELEASE_MANIFEST}") && \
+			_manifest_valid "$manifest" && {
 			_log "manifest ok (github mirror latest)"
 			echo "$manifest"
 			echo "github:latest"
