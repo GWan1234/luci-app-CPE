@@ -1,5 +1,5 @@
 #!/bin/sh
 # 移除 opkg 菜单（若旧固件曾安装 luci-app-opkg）；不覆盖 luci-mod-system.json
 rm -f /usr/share/luci/menu.d/luci-app-opkg.json
-rm -f /tmp/luci-indexcache /tmp/luci-modulecache
+rm -rf /tmp/luci-indexcache /tmp/luci-modulecache
 exit 0

@@ -17,6 +17,9 @@ RT_TABLES_FILE="/etc/iproute2/rt_tables"
 ROUTE_GUARD_FILE="/etc/cpe_route_guard_hosts"
 API_HASH_FILE="/tmp/cpe_api_hash"
 ENDPOINT_HOST_FILE="/tmp/cpe_endpoint_host"
+ACCOUNT_REFRESH_LOCK="/tmp/cpe_account_refresh.lock"
+ACCOUNT_REFRESH_RATE_STAMP="/tmp/cpe_account_refresh.stamp"
+ACCOUNT_REFRESH_MIN_SEC="${CPE_ACCOUNT_REFRESH_MIN_SEC:-60}"
 
 _load_defaults() {
 	vpname="${VPNAME:-cpe}"
@@ -576,6 +579,9 @@ _check_config() {
 		return 1
 	fi
 
+	# VPN 已通但 LuCI 仍显示旧「账号有误」时，主循环校验成功则刷新到期时间
+	_update_account_description "$connect_info" 0
+
 	_load_peer_pubkey
 	newhash=$(_api_server_hash "$connect_info")
 	[ -z "$newhash" ] && newhash=$(echo "$connect_info" | md5sum | awk '{print $1}')
@@ -762,9 +768,97 @@ _getwan() {
 	echo "$NET_GATEWAY"
 }
 
-_check_user() {
-	local code msg expired_time
-	local err_msg="账号信息有误。请核对后重新填写。"
+_format_expired_time() {
+	local ts="$1"
+	[ -n "$ts" ] || return 0
+	date -d "@$ts" "+%Y-%m-%d %H:%M:%S" 2>/dev/null ||
+		date -r "$ts" "+%Y-%m-%d %H:%M:%S" 2>/dev/null ||
+		echo "$ts"
+}
+
+# $2=1 时失败也写入提示（LuCI 保存）；=0 时仅成功刷新（主循环，避免 API 瞬断覆盖正确提示）
+_update_account_description() {
+	local connect_info="$1" force_err="${2:-0}"
+	local code login_status expired_time new_desc old_desc err_msg
+
+	err_msg="账号信息有误。请核对后重新填写。"
+
+	if ! echo "$connect_info" | jq -e . >/dev/null 2>&1; then
+		if [ "$force_err" = 1 ]; then
+			uci set "${CPE_UCI}.@default[0].description=连接信息获取失败."
+			uci commit "$CPE_UCI"
+		fi
+		return 1
+	fi
+
+	code=$(echo "$connect_info" | jq -r '.code // empty' 2>/dev/null)
+	login_status=$(echo "$connect_info" | jq -r '
+		if .login_status == null then "0"
+		else (.login_status | tostring) end' 2>/dev/null)
+	expired_time=$(echo "$connect_info" | jq -r '.expired_time // empty' 2>/dev/null)
+
+	if [ "$code" = "200" ] && { [ "$login_status" = "0" ] || [ -z "$login_status" ]; }; then
+		expired_time=$(_format_expired_time "$expired_time")
+		new_desc="到期时间：${expired_time}"
+		old_desc=$(config_get description)
+		[ "$old_desc" = "$new_desc" ] && return 0
+		uci set "${CPE_UCI}.@default[0].description=${new_desc}"
+		uci commit "$CPE_UCI"
+		return 0
+	fi
+
+	if [ "$force_err" = 1 ]; then
+		uci set "${CPE_UCI}.@default[0].description=${err_msg}"
+		uci commit "$CPE_UCI"
+	fi
+	return 1
+}
+
+_refresh_account_json() {
+	local status="$1" description="$2"
+	command -v jq >/dev/null 2>&1 || {
+		printf '{"status":"%s","description":"%s"}\n' "$status" "$description"
+		return 0
+	}
+	jq -n --arg status "$status" --arg description "$description" \
+		'{status: $status, description: $description}'
+}
+
+# 手动刷新账号/到期提示：flock 单实例 + 60s 内仅一次有效 API 请求
+_refresh_account() {
+	local now last desc rc
+	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync 2>/dev/null
+	(
+		flock -n 9 || {
+			desc=$(config_get description)
+			_refresh_account_json "busy" "$desc"
+			exit 0
+		}
+		now=$(date +%s)
+		last=$(cat "$ACCOUNT_REFRESH_RATE_STAMP" 2>/dev/null)
+		if [ -n "$last" ] && [ "$((now - last))" -lt "$ACCOUNT_REFRESH_MIN_SEC" ]; then
+			desc=$(config_get description)
+			_refresh_account_json "rate_limited" "$desc"
+			exit 0
+		fi
+		echo "$now" > "$ACCOUNT_REFRESH_RATE_STAMP"
+		if _check_user_core; then
+			desc=$(config_get description)
+			_refresh_account_json "ok" "$desc"
+		else
+			rc=$?
+			desc=$(config_get description)
+			if [ "$rc" = 2 ]; then
+				_refresh_account_json "hint" "$desc"
+			else
+				_refresh_account_json "error" "$desc"
+			fi
+		fi
+	) 9>"$ACCOUNT_REFRESH_LOCK"
+}
+
+_check_user_core() {
+	local saved_timeout
 
 	_apply_uci_overrides
 	username=$(config_get username)
@@ -772,44 +866,28 @@ _check_user() {
 	if [ -z "$username" ] && [ -z "$password" ]; then
 		uci set "${CPE_UCI}.@default[0].description=请填写账号和密码后使用。"
 		uci commit "$CPE_UCI"
-		exit 1
+		return 2
 	fi
 	if [ -z "$username" ]; then
 		uci set "${CPE_UCI}.@default[0].description=请填写账号后使用。"
 		uci commit "$CPE_UCI"
-		exit 1
+		return 2
 	fi
 	if [ -z "$password" ]; then
 		uci set "${CPE_UCI}.@default[0].description=请填写密码后使用。"
 		uci commit "$CPE_UCI"
-		exit 1
+		return 2
 	fi
+	saved_timeout="$curl_timeout"
+	curl_timeout=10
 	connect_info=$(_get_connect_info)
-	if ! echo "$connect_info" | jq . >/dev/null 2>&1; then
-		uci set "${CPE_UCI}.@default[0].description=连接信息获取失败."
-		uci commit "$CPE_UCI"
-		exit 1
-	fi
-	. /usr/share/libubox/jshn.sh
-	json_load "$connect_info"
-	json_get_var code code
-	json_get_var msg msg
-	json_get_var expired_time expired_time
-	case "$code" in
-		200)
-			[ -n "$expired_time" ] && expired_time=$(
-				date -d "@$expired_time" "+%Y-%m-%d %H:%M:%S" 2>/dev/null ||
-				date -r "$expired_time" "+%Y-%m-%d %H:%M:%S" 2>/dev/null ||
-				echo "$expired_time"
-			)
-			uci set "${CPE_UCI}.@default[0].description=到期时间：${expired_time}"
-			uci commit "$CPE_UCI"
-			;;
-		*)
-			uci set "${CPE_UCI}.@default[0].description=${err_msg}"
-			uci commit "$CPE_UCI"
-			;;
-	esac
+	curl_timeout="$saved_timeout"
+	_update_account_description "$connect_info" 1 && return 0
+	return 1
+}
+
+_check_user() {
+	_check_user_core || exit 1
 }
 
 _update_chnroutes_once() {
@@ -860,6 +938,9 @@ case "$action" in
 		;;
 	check_user)
 		_check_user
+		;;
+	refresh_account)
+		_refresh_account
 		;;
 	refresh_dns)
 		_apply_uci_overrides

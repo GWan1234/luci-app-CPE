@@ -1,6 +1,7 @@
 local sys = require "luci.sys"
 local http = require "luci.http"
 local util = require "luci.util"
+local jsonc = require "luci.jsonc"
 local dispatcher = require "luci.dispatcher"
 local uci = require "luci.model.uci".cursor()
 
@@ -119,7 +120,15 @@ local enable = s:taboption("general", Flag, "enable", translate("Bring up on boo
 enable.default = enable.disabled
 
 s:taboption("general", Value, "username", translate("Username")).placeholder = "username"
-s:taboption("general", Value, "password", translate("Password")).password = true
+
+local password = s:taboption("general", Value, "password", translate("Password"))
+password.password = true
+-- 保存时密码框留空表示不修改，避免误清空 UCI 导致 API 校验失败
+function password.write(self, section, value)
+	if value and value ~= "" then
+		Value.write(self, section, value)
+	end
+end
 
 local hint = account_hint(username, password)
 local desc = util.trim(uci:get("cpe", "@default[0]", "description") or "")
@@ -130,6 +139,36 @@ if notice_text ~= "" then
 	local notice = s:taboption("general", DummyValue, "_account_notice", label)
 	notice.rawhtml = false
 	notice.value = notice_text:match("^到期时间") and notice_text:gsub("^到期时间：%s*", "") or notice_text
+end
+
+local refresh_account = s:taboption("general", Button, "_refresh_account", translate("账号状态"))
+refresh_account.inputtitle = translate("刷新到期时间")
+refresh_account.inputstyle = "apply"
+refresh_account.description = translate("在平台续费后点此向服务器查询最新到期时间（1 分钟内多次点击仅生效一次）。")
+
+function refresh_account.write(self, section)
+	local raw = util.trim(sys.exec("/usr/sbin/cpe refresh_account 2>/dev/null") or "")
+	local data = jsonc.parse(raw)
+	if type(data) ~= "table" then
+		m.message = translate("刷新失败：无有效响应")
+		return
+	end
+	local desc = util.trim(data.description or "")
+	if data.status == "ok" then
+		if desc:match("^到期时间") then
+			m.message = translate("已更新到期时间：") .. desc:gsub("^到期时间：%s*", "")
+		else
+			m.message = translate("账号信息已更新")
+		end
+	elseif data.status == "rate_limited" then
+		m.message = translate("操作过于频繁，请 1 分钟后再试。")
+	elseif data.status == "busy" then
+		m.message = translate("正在刷新，请稍候再试。")
+	elseif data.status == "hint" then
+		m.message = desc ~= "" and desc or translate("请先填写账号和密码。")
+	else
+		m.message = desc ~= "" and desc or translate("刷新失败，请核对账号或网络。")
+	end
 end
 
 s:taboption("general", Flag, "tunnelall", translate("全局模式"),

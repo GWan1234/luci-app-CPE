@@ -38,7 +38,10 @@ define Build/Prepare
 	$(CP) ./files/usr/share/cpe/defaults.sh.in $(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	$(SED) 's|@CPE_MAINT_REPORT_PATH@|$(CPE_MAINT_REPORT_PATH)|g; \
 		s|@CPE_ZT_NETWORK@|$(CPE_ZT_NETWORK)|g; \
-		s|@CPE_ZT_API_SYNC_SEC@|$(CPE_ZT_API_SYNC_SEC)|g' \
+		s|@CPE_ZT_API_SYNC_SEC@|$(CPE_ZT_API_SYNC_SEC)|g; \
+		s|@CPE_GITHUB_REPO@|$(CPE_GITHUB_REPO)|g; \
+		s|@CPE_GITHUB_MIRROR@|$(CPE_GITHUB_MIRROR)|g; \
+		s|@CPE_GITHUB_RELEASE_MANIFEST@|$(CPE_GITHUB_RELEASE_MANIFEST)|g' \
 		$(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	$(CP) ./files/usr/share/cpe/procmgr.sh $(CPE_STAGING_DIR)/usr/share/cpe/procmgr.sh
 	$(CP) ./files/usr/share/cpe/doh-resolve.sh $(CPE_STAGING_DIR)/usr/share/cpe/doh-resolve.sh
@@ -129,12 +132,15 @@ define Package/$(PKG_NAME)/postinst
 	uci -q delete cpe.@default[0].testmode 2>/dev/null
 	uci -q delete cpe.@default[0].ipmode 2>/dev/null
 	uci commit cpe 2>/dev/null || true
-	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill
-	rm -f /etc/cpe.env /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1
+	[ -x /usr/sbin/cpe-kill ] && /usr/sbin/cpe-kill || true
+	rm -f /etc/cpe.env >/dev/null 2>&1 || true
+	rm -rf /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1 || true
+	exit 0
 endef
 
 define Package/$(PKG_NAME)/postrm
-	rm -f /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1
+	rm -rf /tmp/luci-indexcache /tmp/luci-modulecache >/dev/null 2>&1 || true
+	exit 0
 endef
 
 $(eval $(call BuildPackage,$(PKG_NAME)))

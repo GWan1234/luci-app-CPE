@@ -136,7 +136,7 @@ _repair_uci_config() {
 }
 
 _sync() {
-	local uci_u uci_p boot_u boot_p boot_url url
+	local uci_u uci_p boot_u boot_p boot_url url default_url
 
 	_repair_uci_config || true
 
@@ -145,6 +145,15 @@ _sync() {
 
 	if [ -n "$uci_u" ] && [ -n "$uci_p" ]; then
 		url=$(_uci_get base_url)
+		boot_url=$(_fw_get "$UBOOT_URL_VAR")
+		default_url="${CPE_DEFAULT_URL_FALLBACK:-https://cpe.gogogofuture.com}"
+		# UCI 仍为打包默认 URL、U-Boot 已写入真实平台地址时，以 U-Boot 为准
+		if [ -n "$boot_url" ] && [ "$boot_url" != "$url" ]; then
+			if [ -z "$url" ] || [ "$url" = "$default_url" ]; then
+				_uci_set_base_url "$boot_url"
+				url="$boot_url"
+			fi
+		fi
 		[ -z "$url" ] && [ -x /usr/sbin/cpe-url ] && url=$(_trim "$(/usr/sbin/cpe-url get 2>/dev/null)")
 		_persist_uboot "$uci_u" "$uci_p" "$url"
 		return 0

@@ -4,16 +4,7 @@
 
 ## 版本号规则
 
-`CPE_PKG_VERSION` 为 **10 位数字**：
-
-| 位 | 含义 |
-|----|------|
-| 前 8 位 | 日期 `YYYYMMDD` |
-| 后 2 位 | 当日构建序号 `00`–`99`，同一天内递增 |
-
-示例：`2026052300`（2026-05-23 第 1 次）、`2026052301`（同日第 2 次）。**换日期后从 `00` 重新开始**，不要延续前一日序号。
-
-自动更新 manifest 中的 `version` 字段须遵守同一规则。
+详见 **[VERSION.md](./VERSION.md)**：`CPE_PKG_VERSION` 为 10 位数字（前 8 位 `YYYYMMDD` + 后 2 位当日序号 `00`–`99`，次日序号归零从 `00` 重计）。在 `env` 中修改后重新 `make package/luci-app-CPE/compile`。
 
 ## 为服务商定制
 
@@ -62,17 +53,34 @@ make package/luci-app-CPE/compile V=s
 
 `env` 中默认开启：`CPE_AUTO_UPDATE=1`，`CPE_UPDATE_CHECK_SEC=3600`（由 `cped` 累计触发）。
 
-云端 manifest 示例 `GET /software/cpe/version.json`：
+**拉取顺序**（`cpe-update`）：
+
+1. **GitHub Release + 国内加速** — `CPE_GITHUB_MIRROR` + `CPE_GITHUB_REPO`，manifest 为 `releases/latest/download/version.json`
+2. **回退 base_url** — `cpe-url get` 对应平台 + `CPE_UPDATE_MANIFEST`（默认 `/software/cpe/version.json`）
+
+加速地址、仓库名均在 **`env`** 修改，例如：
+
+```makefile
+CPE_GITHUB_MIRROR=https://ghfast.top/https://github.com
+CPE_GITHUB_REPO=hk59775634/luci-app-CPE
+```
+
+manifest 示例（GitHub Release 上 `url` 可为文件名，与 ipk 同目录）：
 
 ```json
 {
-  "version": "2026052416",
-  "url": "/software/cpe/luci-app-CPE_2026052416_all.ipk",
+  "version": "2026052501",
+  "url": "luci-app-CPE_2026052501_all.ipk",
   "sha256": "abcdef..."
 }
 ```
 
 流程：`cpe-update check`（`flock` 单实例）→ 下载 ipk → `cpe-kill` → `opkg install` → postinst 仅 repair UCI + 启服务（**<5s**）；校时/ZT/API 由 cped 首次循环完成。
+
+### 打包与推送
+
+- 版本号规则：[VERSION.md](./VERSION.md)
+- **本地测试** vs **正式推送 GitHub**：[PUSH.md](./PUSH.md)（未明确要求推送时，仅本地编译/装 CPE，不上传 GitHub）
 
 ## 主要 env 变量
 
@@ -124,7 +132,8 @@ make package/luci-app-CPE/compile V=s
 ## LuCI
 
 - 运行状态：`/tmp/cpe.pid` + `procmgr` 校验（不误报 cped 为 cpe）
-- 账号验证：仅在**保存配置**时调用 `cpe check_user`，打开页面不自动请求 API
+- 账号验证：保存配置时调用 `cpe check_user`；主循环 API 校验成功时也会刷新「到期时间」（避免 VPN 已通但页面仍显示旧的「账号有误」）
+- 手动刷新：LuCI「刷新到期时间」或 `cpe refresh_account`（`flock` 单实例，**60s 内仅一次有效 API**；续费后可用）
 
 路径：`/cgi-bin/luci/admin/cpe/config`
 

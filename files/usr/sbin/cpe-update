@@ -1,5 +1,6 @@
 #!/bin/sh
 # 方案 B：manifest + ipk + sha256，无感升级（kill 进程，不 cpe stop）
+# 更新源：优先 GitHub Release 国内加速；失败再回退 base_url
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
@@ -7,6 +8,7 @@
 CPE_PKG_NAME="${CPE_PKG_NAME:-luci-app-CPE}"
 CPE_SERVICE="${CPE_SERVICE:-cpe}"
 UPDATE_MANIFEST="${CPE_UPDATE_MANIFEST:-/software/cpe/version.json}"
+GITHUB_RELEASE_MANIFEST="${CPE_GITHUB_RELEASE_MANIFEST:-version.json}"
 UPDATE_LOCK="/tmp/cpe_update.lock"
 UPDATE_IPK="/tmp/cpe_update.ipk"
 CURL_TIMEOUT="${CURL_TIMEOUT:-10}"
@@ -22,6 +24,14 @@ _abs_url() {
 		/*) echo "${base%/}${path}" ;;
 		*) echo "${base%/}/${path}" ;;
 	esac
+}
+
+_github_release_base() {
+	local mirror repo
+	mirror=$(echo "${CPE_GITHUB_MIRROR:-}" | sed 's|/*$||')
+	repo=$(echo "${CPE_GITHUB_REPO:-}" | sed 's|^/||;s|/*$||')
+	[ -n "$mirror" ] && [ -n "$repo" ] || return 1
+	echo "${mirror}/${repo}/releases/latest/download"
 }
 
 _installed_version() {
@@ -43,14 +53,36 @@ _version_gt() {
 }
 
 _fetch_manifest() {
-	local base="$1" url
-	url=$(_abs_url "$base" "$UPDATE_MANIFEST")
+	local base="$1" manifest_path="$2" url
+	url=$(_abs_url "$base" "$manifest_path")
 	cpe_curl "$url" --connect-timeout "$CURL_TIMEOUT" --max-time "$((CURL_TIMEOUT * 3))" \
 		-fsSL 2>/dev/null
 }
 
+# 依次尝试：GitHub 加速 Release → base_url
+_fetch_manifest_any() {
+	local base manifest mpath
+
+	base=$(_github_release_base)
+	if [ -n "$base" ]; then
+		manifest=$(_fetch_manifest "$base" "$GITHUB_RELEASE_MANIFEST") && {
+			_log "manifest ok (github mirror)"
+			echo "$manifest"
+			echo "$base"
+			return 0
+		}
+		_log "github mirror manifest failed, fallback base_url"
+	fi
+
+	base=$(cpe_get_base_url)
+	manifest=$(_fetch_manifest "$base" "$UPDATE_MANIFEST") || return 1
+	_log "manifest ok (base_url)"
+	echo "$manifest"
+	echo "$base"
+}
+
 _check_update() {
-	local base manifest cur new url sha ipk_url
+	local manifest base new url sha ipk_url cur lines
 
 	[ "${CPE_AUTO_UPDATE:-0}" = "1" ] || {
 		_log "auto update disabled"
@@ -62,11 +94,12 @@ _check_update() {
 		return 2
 	}
 
-	base=$(cpe_get_base_url)
-	manifest=$(_fetch_manifest "$base") || {
-		_log "manifest fetch failed"
+	lines=$(_fetch_manifest_any) || {
+		_log "manifest fetch failed (all sources)"
 		return 2
 	}
+	manifest=$(echo "$lines" | sed -n '1p')
+	base=$(echo "$lines" | sed -n '2p')
 
 	new=$(echo "$manifest" | jq -r '.version // empty')
 	url=$(echo "$manifest" | jq -r '.url // empty')
@@ -85,7 +118,7 @@ _check_update() {
 	fi
 
 	ipk_url=$(_abs_url "$base" "$url")
-	_log "upgrade $cur -> $new"
+	_log "upgrade $cur -> $new from $base"
 
 	rm -f "$UPDATE_IPK"
 	cpe_curl "$ipk_url" --connect-timeout "$CURL_TIMEOUT" --max-time 300 -fSL -o "$UPDATE_IPK" || {
