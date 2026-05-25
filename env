@@ -4,7 +4,7 @@
 # --- 软件包元数据 ---
 # 版本号规则见 VERSION.md（前 8 位日期 YYYYMMDD + 后 2 位当日序号 00–99，次日归零）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052506
+CPE_PKG_VERSION=2026052507
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
