@@ -55,8 +55,10 @@ make package/luci-app-CPE/compile V=s
 
 **拉取顺序**（`cpe-update`）：
 
-1. **GitHub 国内加速** — `blob/main/release/version.json` 取版本，再从 `releases/download/v<版本>/` 下 ipk；`gh-proxy.com` 等域名 **仅经国内 DoH 解析**（`CPE_DOH_FORCE_HOSTS`），避免 DNS 污染
-2. **回退 base_url** — `cpe-url get` + `CPE_UPDATE_MANIFEST`（默认 `/software/cpe/version.json`）
+**三路径并行**拉 `version.json`，失败忽略，取成功结果中 **版本号最新** 者再下 ipk：
+1. **base_url** — `cpe-url get` + `CPE_UPDATE_MANIFEST`
+2. **GitHub 原始** — `raw.githubusercontent.com/{repo}/{CPE_GITHUB_MANIFEST_PATH}`
+3. **国内加速** — `{CPE_GITHUB_MIRROR}/{repo}/blob/{path}`；`gh-proxy.com` 等 **仅经 DoH**（`CPE_DOH_FORCE_HOSTS`）
 
 加速地址、仓库名均在 **`env`** 修改，例如：
 

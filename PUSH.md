@@ -105,12 +105,17 @@ curl -fsSL -I "${MIRROR}/${REPO}/releases/download/v${VER}/luci-app-CPE_${VER}_a
 
 ---
 
-## 设备自动更新源优先级
+## 设备自动更新源（三路径取最新）
 
-`cpe-update` 拉取顺序（见 `files/usr/sbin/cpe-update`）：
+`cpe-update` **同时**从以下三处拉 `version.json`，单路失败忽略，在成功结果里取 **version 最大** 的一条，再按对应源下载 ipk（见 `files/usr/sbin/cpe-update`）：
 
-1. **GitHub Release + 国内加速**（`CPE_GITHUB_MIRROR` + `CPE_GITHUB_REPO`）
-2. **失败时回退** 到 `base_url`（`cpe-url get` / UCI）+ `CPE_UPDATE_MANIFEST`（默认 `/software/cpe/version.json`）
+| 路径 | manifest 拼接 |
+|------|----------------|
+| **base_url** | `{cpe-url get}` + `CPE_UPDATE_MANIFEST`（默认 `/software/cpe/version.json`） |
+| **GitHub 原始** | `https://raw.githubusercontent.com/{CPE_GITHUB_REPO}/{CPE_GITHUB_MANIFEST_PATH}` |
+| **gh-proxy 加速** | `{CPE_GITHUB_MIRROR}/{CPE_GITHUB_REPO}/blob/{CPE_GITHUB_MANIFEST_PATH}` |
+
+ipk：`base_url` 用 manifest 内相对路径；GitHub / 加速均为 `releases/download/v{版本}/` 下附件。访问加速域名时 **`cpe_curl` 强制 DoH**（`CPE_DOH_FORCE_HOSTS`）。
 
 加速前缀、仓库路径均在 **`env`** 中配置，编译时写入 `/usr/share/cpe/defaults.sh`。
 

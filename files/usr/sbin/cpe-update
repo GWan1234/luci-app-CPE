@@ -1,6 +1,6 @@
 #!/bin/sh
 # 方案 B：manifest + ipk + sha256，无感升级（kill 进程，不 cpe stop）
-# 更新源：优先 GitHub Release 国内加速；失败再回退 base_url
+# 三路径并行拉 manifest，失败忽略，取成功结果中版本号最新者
 
 [ -f /usr/share/cpe/defaults.sh ] && . /usr/share/cpe/defaults.sh
 [ -f /usr/share/cpe/curl-resolve.sh ] && . /usr/share/cpe/curl-resolve.sh
@@ -8,7 +8,6 @@
 CPE_PKG_NAME="${CPE_PKG_NAME:-luci-app-CPE}"
 CPE_SERVICE="${CPE_SERVICE:-cpe}"
 UPDATE_MANIFEST="${CPE_UPDATE_MANIFEST:-/software/cpe/version.json}"
-GITHUB_RELEASE_MANIFEST="${CPE_GITHUB_RELEASE_MANIFEST:-version.json}"
 GITHUB_MANIFEST_PATH="${CPE_GITHUB_MANIFEST_PATH:-${CPE_GITHUB_RAW_MANIFEST:-main/release/version.json}}"
 UPDATE_LOCK="/tmp/cpe_update.lock"
 UPDATE_IPK="/tmp/cpe_update.ipk"
@@ -27,12 +26,23 @@ _abs_url() {
 	esac
 }
 
+_github_repo() {
+	echo "${CPE_GITHUB_REPO:-}" | sed 's|^/||;s|/*$||'
+}
+
 _github_mirror_prefix() {
 	local mirror repo
 	mirror=$(echo "${CPE_GITHUB_MIRROR:-}" | sed 's|/*$||')
-	repo=$(echo "${CPE_GITHUB_REPO:-}" | sed 's|^/||;s|/*$||')
+	repo=$(_github_repo)
 	[ -n "$mirror" ] && [ -n "$repo" ] || return 1
 	echo "${mirror}/${repo}"
+}
+
+_github_raw_prefix() {
+	local repo
+	repo=$(_github_repo)
+	[ -n "$repo" ] || return 1
+	echo "https://raw.githubusercontent.com/${repo}"
 }
 
 _release_tag() {
@@ -42,20 +52,21 @@ _release_tag() {
 	esac
 }
 
-# gh-proxy：manifest 用 blob/ 路径；ipk 用 releases/download/v<版本>（不支持 latest/download）
-_github_ipk_base() {
-	local ver="$1" mode="$2" prefix tag
-	prefix=$(_github_mirror_prefix) || return 1
-	case "$mode" in
-		latest) echo "${prefix}/releases/latest/download" ;;
-		*) tag=$(_release_tag "$ver"); echo "${prefix}/releases/download/${tag}" ;;
-	esac
+_installed_version() {
+	local v ctrl="/usr/lib/opkg/info/${CPE_PKG_NAME}.control"
+	v=$(opkg list-installed "$CPE_PKG_NAME" 2>/dev/null | awk '{print $3}')
+	[ -n "$v" ] || v=$(grep '^Version:' "$ctrl" 2>/dev/null | awk '{print $2}')
+	echo "$v" | sed 's/-.*//'
 }
 
-_installed_version() {
-	local v
-	v=$(opkg list-installed "$CPE_PKG_NAME" 2>/dev/null | awk '{print $3}')
-	echo "$v" | sed 's/-.*//'
+# 版本相同时优先用国内加速下 ipk（mirror > github > base）
+_source_rank() {
+	case "$1" in
+		mirror:*) echo 3 ;;
+		github:*) echo 2 ;;
+		base:*) echo 1 ;;
+		*) echo 0 ;;
+	esac
 }
 
 _version_gt() {
@@ -77,83 +88,118 @@ _fetch_manifest() {
 		-fsSL 2>/dev/null
 }
 
-# 校验 manifest 为合法 JSON 且含 version/url/sha256
 _manifest_valid() {
 	local m="$1"
 	echo "$m" | jq -e '.version and .url and .sha256' >/dev/null 2>&1
 }
 
-# 按 VERSION.md 规则探测 Release 附件 manifest（避免 blob/API 缓存或限流）
-_github_probe_release_manifest() {
-	local prefix day tag manifest i
-
-	prefix=$(_github_mirror_prefix) || return 1
-	for day in $(date +%Y%m%d) $(date -d "@$(($(date +%s) - 86400))" +%Y%m%d 2>/dev/null); do
-		[ -n "$day" ] || continue
-		i=99
-		while [ "$i" -ge 0 ]; do
-			tag=$(printf "v%s%02d" "$day" "$i")
-			manifest=$(_fetch_manifest "$prefix" "releases/download/${tag}/${GITHUB_RELEASE_MANIFEST}")
-			if _manifest_valid "$manifest"; then
-				_log "manifest ok (github mirror release ${tag})"
-				echo "$manifest"
-				return 0
-			fi
-			i=$((i - 1))
-		done
-	done
-	return 1
+_manifest_version() {
+	echo "$1" | jq -r '.version // empty' 2>/dev/null
 }
 
-# 依次尝试：Release 探测 → blob/raw → latest/download → base_url
-_fetch_manifest_any() {
-	local prefix manifest path mode probed
+# 记录候选：source_tag + manifest（写入临时文件，避免多行 JSON 破坏解析）
+CANDIDATES="/tmp/cpe_update_candidates.$$"
+_candidate_add() {
+	local src="$1" manifest="$2" ver compact
 
-	prefix=$(_github_mirror_prefix)
-	if [ -n "$prefix" ]; then
-		probed=$(_github_probe_release_manifest)
-		if [ -n "$probed" ]; then
-			echo "$probed"
-			echo "github:tag"
-			return 0
-		fi
-		for mode in blob raw; do
-			manifest=$(_fetch_manifest "$prefix" "${mode}/${GITHUB_MANIFEST_PATH}") && \
-				_manifest_valid "$manifest" && {
-				_log "manifest ok (github mirror ${mode}/${GITHUB_MANIFEST_PATH})"
-				echo "$manifest"
-				echo "github:tag"
-				return 0
-			}
-		done
-		for path in blob/main/manifest/version.json raw/main/manifest/version.json; do
-			manifest=$(_fetch_manifest "$prefix" "$path") && \
-				_manifest_valid "$manifest" && {
-				_log "manifest ok (github mirror ${path})"
-				echo "$manifest"
-				echo "github:tag"
-				return 0
-			}
-		done
-		manifest=$(_fetch_manifest "$prefix" "releases/latest/download/${GITHUB_RELEASE_MANIFEST}") && \
-			_manifest_valid "$manifest" && {
-			_log "manifest ok (github mirror latest)"
-			echo "$manifest"
-			echo "github:latest"
-			return 0
-		}
-		_log "github mirror manifest failed, fallback base_url"
+	_manifest_valid "$manifest" || return 1
+	compact=$(echo "$manifest" | jq -c . 2>/dev/null) || return 1
+	ver=$(_manifest_version "$compact")
+	[ -n "$ver" ] || return 1
+	printf '%s\n' "$src" >>"$CANDIDATES"
+	printf '%s\n' "$compact" >>"$CANDIDATES"
+	_log "manifest ok ($src) version=$ver"
+	return 0
+}
+
+# 1) base_url  2) GitHub 原始 raw  3) gh-proxy 加速 blob
+_collect_manifest_candidates() {
+	local base repo raw_prefix mirror_prefix m
+
+	rm -f "$CANDIDATES"
+
+	base=$(cpe_get_base_url)
+	if [ -n "$base" ]; then
+		m=$(_fetch_manifest "$base" "$UPDATE_MANIFEST") && \
+			_candidate_add "base:${base}" "$m" || \
+			_log "manifest skip (base_url)"
 	fi
 
-	prefix=$(cpe_get_base_url)
-	manifest=$(_fetch_manifest "$prefix" "$UPDATE_MANIFEST") || return 1
-	_log "manifest ok (base_url)"
-	echo "$manifest"
-	echo "base:${prefix}"
+	repo=$(_github_repo)
+	raw_prefix=$(_github_raw_prefix)
+	if [ -n "$raw_prefix" ]; then
+		m=$(_fetch_manifest "$raw_prefix" "$GITHUB_MANIFEST_PATH") && \
+			_candidate_add "github:${repo}" "$m" || \
+			_log "manifest skip (github raw)"
+	fi
+
+	mirror_prefix=$(_github_mirror_prefix)
+	if [ -n "$mirror_prefix" ]; then
+		m=$(_fetch_manifest "$mirror_prefix" "blob/${GITHUB_MANIFEST_PATH}") && \
+			_candidate_add "mirror:${mirror_prefix}" "$m" || \
+			_log "manifest skip (github mirror blob)"
+	fi
+
+	[ -f "$CANDIDATES" ] || return 1
+	return 0
+}
+
+_pick_newest_manifest() {
+	local best_src="" best_m="" best_ver="" best_rank=0 src m ver rank
+
+	[ -f "$CANDIDATES" ] || return 1
+
+	while read -r src; do
+		read -r m || break
+		[ -n "$src" ] && [ -n "$m" ] || continue
+		_manifest_valid "$m" || continue
+		ver=$(_manifest_version "$m")
+		[ -n "$ver" ] || continue
+		rank=$(_source_rank "$src")
+		if [ -z "$best_ver" ] || _version_gt "$ver" "$best_ver"; then
+			best_ver="$ver"
+			best_src="$src"
+			best_m="$m"
+			best_rank="$rank"
+		elif [ "$ver" = "$best_ver" ] && [ "$rank" -gt "$best_rank" ]; then
+			best_src="$src"
+			best_m="$m"
+			best_rank="$rank"
+		fi
+	done <"$CANDIDATES"
+
+	rm -f "$CANDIDATES"
+	[ -n "$best_m" ] && [ -n "$best_src" ] || return 1
+
+	_log "manifest picked ($best_src) version=$best_ver"
+	printf '%s\n%s\n' "$best_m" "$best_src"
+	return 0
+}
+
+_ipk_base_for_source() {
+	local ver="$1" src="$2" repo tag
+
+	case "$src" in
+		base:*)
+			echo "${src#base:}"
+			;;
+		github:*)
+			repo=${src#github:}
+			tag=$(_release_tag "$ver")
+			echo "https://github.com/${repo}/releases/download/${tag}"
+			;;
+		mirror:*)
+			tag=$(_release_tag "$ver")
+			echo "${src#mirror:}/releases/download/${tag}"
+			;;
+		*)
+			return 1
+			;;
+	esac
 }
 
 _check_update() {
-	local manifest base_hint new url sha ipk_url ipk_base cur lines
+	local lines manifest src_hint new url sha ipk_base cur ipk_url
 
 	[ "${CPE_AUTO_UPDATE:-0}" = "1" ] || {
 		_log "auto update disabled"
@@ -165,12 +211,17 @@ _check_update() {
 		return 2
 	}
 
-	lines=$(_fetch_manifest_any) || {
+	_collect_manifest_candidates || {
 		_log "manifest fetch failed (all sources)"
 		return 2
 	}
-	manifest=$(echo "$lines" | sed -n '1p')
-	base_hint=$(echo "$lines" | sed -n '2p')
+
+	lines=$(_pick_newest_manifest) || {
+		_log "no valid manifest from any source"
+		return 2
+	}
+	src_hint=$(echo "$lines" | tail -n 1)
+	manifest=$(echo "$lines" | sed '$d')
 
 	new=$(echo "$manifest" | jq -r '.version // empty')
 	url=$(echo "$manifest" | jq -r '.url // empty')
@@ -188,21 +239,10 @@ _check_update() {
 		return 0
 	fi
 
-	case "$base_hint" in
-		github:tag)
-			ipk_base=$(_github_ipk_base "$new" tag) || return 2
-			;;
-		github:latest)
-			ipk_base=$(_github_ipk_base "$new" latest) || return 2
-			;;
-		base:*)
-			ipk_base=${base_hint#base:}
-			;;
-		*)
-			_log "unknown manifest source"
-			return 2
-			;;
-	esac
+	ipk_base=$(_ipk_base_for_source "$new" "$src_hint") || {
+		_log "unknown manifest source"
+		return 2
+	}
 
 	ipk_url=$(_abs_url "$ipk_base" "$url")
 	_log "upgrade $cur -> $new from $ipk_base"

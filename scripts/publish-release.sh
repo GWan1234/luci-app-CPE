@@ -47,13 +47,7 @@ IPK_NAME=$(basename "$IPK")
 mkdir -p manifest release
 MANIFEST=$ROOT/manifest/version.json
 
-cat >"$MANIFEST" <<EOF
-{
-  "version": "$VER",
-  "url": "$IPK_NAME",
-  "sha256": "$SHA"
-}
-EOF
+printf '%s\n' "{\"version\":\"$VER\",\"url\":\"$IPK_NAME\",\"sha256\":\"$SHA\"}" >"$MANIFEST"
 
 cp -f "$MANIFEST" "$ROOT/release/version.json"
 cp -f "$IPK" "$ROOT/release/$IPK_NAME"

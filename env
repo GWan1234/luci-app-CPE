@@ -4,7 +4,7 @@
 # --- 软件包元数据 ---
 # 版本号规则见 VERSION.md（前 8 位日期 YYYYMMDD + 后 2 位当日序号 00–99，次日归零）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052504
+CPE_PKG_VERSION=2026052505
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
@@ -70,7 +70,7 @@ CPE_LUCI_MENU=CPE
 CPE_LUCI_MENU_ORDER=60
 
 # --- 自动更新（方案 B：manifest + ipk + sha256，无感 kill 后 opkg）---
-# 优先 GitHub Release 国内加速；失败再回退 CPE_DEFAULT_URL（见 PUSH.md）
+# 三路径并行拉 version.json，失败忽略，取版本号最新（见 PUSH.md）
 CPE_AUTO_UPDATE=1
 CPE_GITHUB_REPO=hk59775634/luci-app-CPE
 # 国内加速前缀（直连 GitHub 失败时可换 ghproxy.net、mirror.ghproxy.com 等）
