@@ -45,6 +45,33 @@ _github_raw_prefix() {
 	echo "https://raw.githubusercontent.com/${repo}"
 }
 
+_github_release_prefix() {
+	local repo
+	repo=$(_github_repo)
+	[ -n "$repo" ] || return 1
+	echo "https://github.com/${repo}"
+}
+
+# Release 附件 manifest（main/blob 缓存滞后时；从高序号向下探测，命中即停）
+_probe_release_manifests() {
+	local prefix="$1" src_kind="$2" day tag manifest i
+
+	[ -n "$prefix" ] || return 0
+	for day in $(date +%Y%m%d) $(date -d "@$(($(date +%s) - 86400))" +%Y%m%d 2>/dev/null); do
+		[ -n "$day" ] || continue
+		i=99
+		while [ "$i" -ge 0 ]; do
+			tag=$(printf "v%s%02d" "$day" "$i")
+			manifest=$(_fetch_manifest "$prefix" "releases/download/${tag}/version.json")
+			if _candidate_add "${src_kind}:${prefix}" "$manifest"; then
+				return 0
+			fi
+			i=$((i - 1))
+		done
+	done
+	return 1
+}
+
 _release_tag() {
 	case "$1" in
 		v*) echo "$1" ;;
@@ -114,7 +141,7 @@ _candidate_add() {
 
 # 1) base_url  2) GitHub 原始 raw  3) gh-proxy 加速 blob
 _collect_manifest_candidates() {
-	local base repo raw_prefix mirror_prefix m
+	local base repo raw_prefix mirror_prefix m raw_ok=0 blob_ok=0
 
 	rm -f "$CANDIDATES"
 
@@ -129,15 +156,25 @@ _collect_manifest_candidates() {
 	raw_prefix=$(_github_raw_prefix)
 	if [ -n "$raw_prefix" ]; then
 		m=$(_fetch_manifest "$raw_prefix" "$GITHUB_MANIFEST_PATH") && \
-			_candidate_add "github:${repo}" "$m" || \
+			_candidate_add "github:${repo}" "$m" && raw_ok=1 || \
 			_log "manifest skip (github raw)"
 	fi
 
 	mirror_prefix=$(_github_mirror_prefix)
 	if [ -n "$mirror_prefix" ]; then
 		m=$(_fetch_manifest "$mirror_prefix" "blob/${GITHUB_MANIFEST_PATH}") && \
-			_candidate_add "mirror:${mirror_prefix}" "$m" || \
+			_candidate_add "mirror:${mirror_prefix}" "$m" && blob_ok=1 || \
 			_log "manifest skip (github mirror blob)"
+		# raw/blob 皆成功则不再扫 Release（避免大量 404）；否则用加速 Release 补最新
+		if [ "$raw_ok" != 1 ] || [ "$blob_ok" != 1 ]; then
+			_probe_release_manifests "$mirror_prefix" "mirror"
+		fi
+	fi
+
+	# 原始 GitHub Release 仅作补源（国内常慢）
+	if [ "$raw_ok" != 1 ]; then
+		release_prefix=$(_github_release_prefix)
+		[ -n "$release_prefix" ] && _probe_release_manifests "$release_prefix" "github"
 	fi
 
 	[ -f "$CANDIDATES" ] || return 1
@@ -186,7 +223,10 @@ _ipk_base_for_source() {
 		github:*)
 			repo=${src#github:}
 			tag=$(_release_tag "$ver")
-			echo "https://github.com/${repo}/releases/download/${tag}"
+			case "$repo" in
+				http://*|https://*) echo "${repo%/}/releases/download/${tag}" ;;
+				*) echo "https://github.com/${repo}/releases/download/${tag}" ;;
+			esac
 			;;
 		mirror:*)
 			tag=$(_release_tag "$ver")
