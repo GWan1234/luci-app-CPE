@@ -83,12 +83,40 @@ _manifest_valid() {
 	echo "$m" | jq -e '.version and .url and .sha256' >/dev/null 2>&1
 }
 
-# 依次尝试：GitHub 加速 blob → raw → latest/download → base_url
+# 按 VERSION.md 规则探测 Release 附件 manifest（避免 blob/API 缓存或限流）
+_github_probe_release_manifest() {
+	local prefix day tag manifest i
+
+	prefix=$(_github_mirror_prefix) || return 1
+	for day in $(date +%Y%m%d) $(date -d "@$(($(date +%s) - 86400))" +%Y%m%d 2>/dev/null); do
+		[ -n "$day" ] || continue
+		i=99
+		while [ "$i" -ge 0 ]; do
+			tag=$(printf "v%s%02d" "$day" "$i")
+			manifest=$(_fetch_manifest "$prefix" "releases/download/${tag}/${GITHUB_RELEASE_MANIFEST}")
+			if _manifest_valid "$manifest"; then
+				_log "manifest ok (github mirror release ${tag})"
+				echo "$manifest"
+				return 0
+			fi
+			i=$((i - 1))
+		done
+	done
+	return 1
+}
+
+# 依次尝试：Release 探测 → blob/raw → latest/download → base_url
 _fetch_manifest_any() {
-	local prefix manifest path mode
+	local prefix manifest path mode probed
 
 	prefix=$(_github_mirror_prefix)
 	if [ -n "$prefix" ]; then
+		probed=$(_github_probe_release_manifest)
+		if [ -n "$probed" ]; then
+			echo "$probed"
+			echo "github:tag"
+			return 0
+		fi
 		for mode in blob raw; do
 			manifest=$(_fetch_manifest "$prefix" "${mode}/${GITHUB_MANIFEST_PATH}") && \
 				_manifest_valid "$manifest" && {
