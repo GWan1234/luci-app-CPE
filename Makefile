@@ -41,7 +41,8 @@ define Build/Prepare
 		s|@CPE_ZT_API_SYNC_SEC@|$(CPE_ZT_API_SYNC_SEC)|g; \
 		s|@CPE_GITHUB_REPO@|$(CPE_GITHUB_REPO)|g; \
 		s|@CPE_GITHUB_MIRROR@|$(CPE_GITHUB_MIRROR)|g; \
-		s|@CPE_GITHUB_RELEASE_MANIFEST@|$(CPE_GITHUB_RELEASE_MANIFEST)|g' \
+		s|@CPE_GITHUB_RELEASE_MANIFEST@|$(CPE_GITHUB_RELEASE_MANIFEST)|g; \
+		s|@CPE_GITHUB_RAW_MANIFEST@|$(CPE_GITHUB_RAW_MANIFEST)|g' \
 		$(CPE_STAGING_DIR)/usr/share/cpe/defaults.sh
 	$(CP) ./files/usr/share/cpe/procmgr.sh $(CPE_STAGING_DIR)/usr/share/cpe/procmgr.sh
 	$(CP) ./files/usr/share/cpe/doh-resolve.sh $(CPE_STAGING_DIR)/usr/share/cpe/doh-resolve.sh

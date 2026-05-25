@@ -77,16 +77,27 @@ gh release create v2026052501 \
   release/luci-app-CPE_2026052501_all.ipk
 ```
 
-Release 资源目录即 GitHub 的 **Release 附件**（非仓库内子目录）。设备端通过 **GitHub 国内加速地址**（`env` 中 `CPE_GITHUB_MIRROR`）拉取：
+Release 资源目录即 GitHub 的 **Release 附件**（非仓库内子目录）。设备端通过 **GitHub 国内加速**（`CPE_GITHUB_MIRROR` + `CPE_GITHUB_REPO`）拉取：
 
-- `…/releases/latest/download/version.json`
-- `…/releases/latest/download/luci-app-CPE_<版本>_all.ipk`
+| 资源 | 拼接规则（示例） |
+|------|------------------|
+| manifest | `{MIRROR}/{REPO}/raw/main/manifest/version.json` |
+| ipk | `{MIRROR}/{REPO}/releases/download/v{版本}/luci-app-CPE_{版本}_all.ipk` |
+
+说明：[gh-proxy.com](https://gh-proxy.com) **不支持** `releases/latest/download`，须用 **raw manifest** 取版本号，再拼 **带 tag** 的 Release 路径。
 
 ### 4. 校验
 
 ```sh
-# 加速站 manifest（将 MIRROR/REPO 换成 env 中的值）
-curl -fsSL "https://ghfast.top/https://github.com/hk59775634/luci-app-CPE/releases/latest/download/version.json"
+MIRROR=https://gh-proxy.com/https://github.com
+REPO=hk59775634/luci-app-CPE
+VER=2026052502
+
+# manifest（raw，加速站可用）
+curl -fsSL "${MIRROR}/${REPO}/raw/main/manifest/version.json"
+
+# ipk（带 tag v${VER}）
+curl -fsSL -I "${MIRROR}/${REPO}/releases/download/v${VER}/luci-app-CPE_${VER}_all.ipk"
 
 # 设备上
 /usr/sbin/cpe-update check; echo exit=$?
