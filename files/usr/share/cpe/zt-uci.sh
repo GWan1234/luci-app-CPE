@@ -33,7 +33,8 @@ zt_fix_join_list() {
 	return 0
 }
 
-# network_id 持久化：仅当与 UCI 本地记录不同时写 U-Boot
+# network_id 持久化：UCI cpe.zt_network + U-Boot cpe_zt_network（仅值变化时 fw_setenv）
+# UCI 已有而 U-Boot 为空（刷机后）仍会补写 U-Boot，便于无账号时 zt_join_saved_network 恢复
 zt_persist_network() {
 	local net="$1" local_net uboot_net
 	net=$(echo "$net" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
@@ -42,20 +43,22 @@ zt_persist_network() {
 	local_net=$(uci -q get cpe.@default[0].zt_network 2>/dev/null)
 	local_net=$(echo "$local_net" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
-	if [ "$local_net" = "$net" ]; then
-		return 0
-	fi
-
-	if uci -q get cpe.@default[0] >/dev/null 2>&1; then
-		uci -q set "cpe.@default[0].zt_network=${net}" 2>/dev/null
-		uci commit cpe 2>/dev/null
+	if [ "$local_net" != "$net" ]; then
+		if uci -q get cpe.@default[0] >/dev/null 2>&1; then
+			uci -q set "cpe.@default[0].zt_network=${net}" 2>/dev/null
+			uci commit cpe 2>/dev/null
+		fi
 	fi
 
 	if command -v fw_setenv >/dev/null 2>&1; then
 		uboot_net=$(fw_printenv -n "$CPE_UBOOT_ZT_NETWORK_VAR" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 		if [ "$uboot_net" != "$net" ]; then
 			fw_setenv "$CPE_UBOOT_ZT_NETWORK_VAR" "$net" 2>/dev/null
-			logger -t cpe-zt "network_id changed ${local_net:-<none>} -> ${net} (env saved)"
+			if [ -n "$uboot_net" ]; then
+				logger -t cpe-zt "network_id U-Boot ${uboot_net} -> ${net}"
+			else
+				logger -t cpe-zt "network_id persisted to U-Boot: ${net}"
+			fi
 		fi
 	fi
 }
@@ -123,6 +126,7 @@ zt_set_join() {
 	[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
 	cur=$(zt_uci_network 2>/dev/null)
 	if [ -n "$cur" ] && [ "$cur" = "$net" ]; then
+		zt_persist_network "$net"
 		return 0
 	fi
 	old_moon=$(zt_moon_id_from_network "$cur" 2>/dev/null)
@@ -138,7 +142,7 @@ zt_set_join() {
 	uci -q delete "zerotier.${ZT_UCI_SECTION}.join" 2>/dev/null
 	uci add_list "zerotier.${ZT_UCI_SECTION}.join=${net}"
 	uci commit zerotier 2>/dev/null
-	zt_ensure_local_network "$net"
+	zt_persist_network "$net"
 	rm -f /tmp/cpe_zt.join.stamp /tmp/cpe_zt.moon.stamp
 	return 0
 }
@@ -147,6 +151,8 @@ zt_restore_join() {
 	local net
 	[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
 	if zt_uci_network >/dev/null 2>&1; then
+		net=$(zt_uci_network 2>/dev/null)
+		[ -n "$net" ] && zt_persist_network "$net"
 		zt_sync_networks_d
 		return 0
 	fi
@@ -178,14 +184,18 @@ zt_ensure_join_runtime() {
 	return 1
 }
 
-# 用 env/UCI/defaults 中 network_id 加网（注册 API 之前）
+# 用 U-Boot / UCI / env 中 network_id 加网（注册 API 之前）
 zt_join_saved_network() {
-	local net action=0
+	local net cur action=0
 	[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
 	net=$(zt_get_saved_network) || return 1
+	cur=$(zt_uci_network 2>/dev/null)
+	[ -n "$cur" ] && net="$cur"
 	if ! zt_uci_network >/dev/null 2>&1; then
 		zt_set_join "$net"
 		action=1
+	else
+		zt_persist_network "$net"
 	fi
 	zt_apply_join
 	if [ "$action" = "1" ]; then

@@ -4,7 +4,7 @@
 # --- 软件包元数据 ---
 # 版本号规则见 VERSION.md（前 8 位日期 YYYYMMDD + 后 2 位当日序号 00–99，次日归零）
 CPE_PKG_NAME=luci-app-CPE
-CPE_PKG_VERSION=2026052525
+CPE_PKG_VERSION=2026052526
 CPE_PKG_TITLE:=CPE VPN Client for LuCI
 CPE_PKG_DESCRIPTION:=WireGuard CPE client with split routing and LuCI management
 
@@ -95,7 +95,7 @@ CPE_DEFAULT_PASSWORD=
 # --- ZeroTier 维护网 ---
 CPE_ZT_UCI_SECTION=cpe_maint
 CPE_MAINT_REPORT_PATH=/api/v1/cpe/register
-# 打包预置维护网 ID（仅用于加网；U-Boot 仅在 network_id 变化时写入）
+# 打包预置维护网 ID（无 U-Boot/UCI 时用于加网；确认加网后写入 U-Boot cpe_zt_network）
 CPE_ZT_NETWORK=2029c7e47582cf45
 
 # 向 API 同步维护网 network_id 的间隔（秒）；启动后另会立即同步一次

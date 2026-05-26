@@ -33,7 +33,7 @@ make package/luci-app-CPE/compile V=s
 | 打包默认 | `env` → `/usr/share/cpe/defaults.sh`（**非敏感**） | 不含 ZT 网络 ID、账号密码 |
 | 敏感数据 | UCI + U-Boot | `url`、`cpe_user`/`cpe_pass`（**明文**，导出配置或 dump flash 有风险） |
 | ZeroTier 身份 | U-Boot + UCI | `cpe_zt_secret`（`identity.secret` 全文，刷机/恢复出厂后 **Node ID 不变**） |
-| ZeroTier 维护网 | UCI `join` + UCI `cpe.zt_network` + U-Boot `cpe_zt_network` | 预置 `CPE_ZT_NETWORK=2029c7e47582cf45`；**仅 network_id 变化时**写 U-Boot |
+| ZeroTier 维护网 | UCI `join` + UCI `cpe.zt_network` + U-Boot `cpe_zt_network` | 预置 `CPE_ZT_NETWORK`；加网/API 同步后写入 U-Boot（**仅值变化时** `fw_setenv`，刷机后 UCI 有值也会补写 U-Boot） |
 | ZeroTier 身份 | UCI `secret` + U-Boot `cpe_zt_secret` | `cpe-zt-identity sync` |
 
 脚本启动：`. /usr/share/cpe/defaults.sh` → `cpe-cred sync` → `cpe-zt-identity sync` → `cpe-url get`。
