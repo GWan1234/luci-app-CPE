@@ -22,8 +22,23 @@ local function diag_json(cmd)
 end
 
 function act_diag_start()
+	-- 后台触发，立即返回 poll 状态，避免 uhttpd 被长时间 exec 阻塞
+	os.execute("( /usr/sbin/cpe-luci-diag start </dev/null >/dev/null 2>&1 ) &")
 	luci.http.prepare_content("application/json")
-	luci.http.write_json(diag_json("start"))
+	local e = diag_json("poll")
+	if e.state == "idle" then
+		e = {
+			state = "running",
+			vpn_healthy = false,
+			progress = 0,
+			progress_total = 27,
+			progress_pct = 0,
+			faults = {},
+			steps = {},
+			current = { title = "准备诊断", detail = "正在启动" },
+		}
+	end
+	luci.http.write_json(e)
 end
 
 function act_diag_poll()

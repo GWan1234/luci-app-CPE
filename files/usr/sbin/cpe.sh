@@ -97,11 +97,14 @@ _json_user_payload() {
 }
 
 _get_connect_info() {
-	local payload
+	local payload max_time
 	_probe_dns_local_1
 	payload=$(_json_user_payload) || return 1
+	max_time=$((curl_timeout + 2))
+	[ -n "$CPE_DIAG_CURL_TIMEOUT" ] && max_time=$((CPE_DIAG_CURL_TIMEOUT + 2))
 	cpe_curl "${base_url}${api_user_path}" \
-		--connect-timeout "$curl_timeout" --silent --location \
+		--connect-timeout "$curl_timeout" --max-time "$max_time" \
+		--silent --location \
 		-H 'Content-Type: application/json' \
 		-d "$payload"
 }
@@ -927,9 +930,14 @@ _account_diag() {
 	fi
 
 	saved_timeout="$curl_timeout"
-	curl_timeout=10
+	if [ -n "$CPE_DIAG_CURL_TIMEOUT" ]; then
+		curl_timeout="$CPE_DIAG_CURL_TIMEOUT"
+	else
+		curl_timeout=10
+	fi
 	connect_info=$(_get_connect_info)
 	curl_timeout="$saved_timeout"
+	unset CPE_DIAG_CURL_TIMEOUT
 
 	if [ -z "$connect_info" ] || ! echo "$connect_info" | jq -e . >/dev/null 2>&1; then
 		_update_account_description "$connect_info" 1

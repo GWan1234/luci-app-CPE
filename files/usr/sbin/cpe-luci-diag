@@ -23,6 +23,17 @@ DEV_SN=""
 CURRENT_TITLE=""
 CURRENT_DETAIL=""
 ACCOUNT_AUTH_ST=""  # ok | api_error | account_error | expired | hint
+DIAG_STEP_IDX=0
+DIAG_STEP_TOTAL=27
+# 网络项：5 次重试 + 较短单次超时，兼顾防误判与总耗时
+DIAG_NET_RETRY_MAX=5
+DIAG_NET_RETRY_WAIT=1
+DIAG_PING_TIMEOUT=2
+DIAG_PING_COUNT=1
+DIAG_DNS_TIME=2
+DIAG_DNS_TRIES=1
+DIAG_VPN_TRANSFER_WAIT=1
+DIAG_API_CURL_TIMEOUT=6
 
 _json_esc() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g'
@@ -140,32 +151,48 @@ _filter_faults() {
 	return 0
 }
 
+_progress_pct() {
+	[ "$DIAG_STEP_TOTAL" -gt 0 ] || { echo 0; return; }
+	echo $((DIAG_STEP_IDX * 100 / DIAG_STEP_TOTAL))
+}
+
 _step_running() {
-	CURRENT_TITLE="$2"
-	CURRENT_DETAIL="${3:-检测中…}"
+	_step_running_try "$2" "${3:-检测中…}"
+}
+
+# $1=title $2=detail $3=try(optional)
+_step_running_try() {
+	CURRENT_TITLE="$1"
+	if [ -n "$3" ]; then
+		CURRENT_DETAIL="${2}（第 ${3}/${DIAG_NET_RETRY_MAX} 次）"
+	else
+		CURRENT_DETAIL="${2:-检测中…}"
+	fi
 	_write_state running
 }
 
 _step_end() {
 	echo "${1}|${2}|${3}|${4}|${5}" >>"$STEP_FILE"
+	DIAG_STEP_IDX=$((DIAG_STEP_IDX + 1))
 	CURRENT_TITLE=""
 	CURRENT_DETAIL=""
 	_write_state running
 }
 
 _write_state() {
-	local state="$1" esc_zt esc_sn esc_cur_t esc_cur_d cur_json
+	local state="$1" esc_zt esc_sn esc_cur_t esc_cur_d cur_json pct
 	[ "$state" = "done" ] && _filter_faults
 	_rebuild_steps_json
 	esc_zt=$(_json_esc "$ZT_ID")
 	esc_sn=$(_json_esc "$DEV_SN")
+	pct=$(_progress_pct)
 	cur_json=""
 	if [ -n "$CURRENT_TITLE" ]; then
 		esc_cur_t=$(_json_esc "$CURRENT_TITLE")
 		esc_cur_d=$(_json_esc "$CURRENT_DETAIL")
 		cur_json=",\"current\":{\"title\":\"${esc_cur_t}\",\"detail\":\"${esc_cur_d}\"}"
 	fi
-	printf '%s' "{\"state\":\"${state}\",\"vpn_healthy\":${VPN_HEALTHY},\"faults\":[${FAULTS_JSON}],\"steps\":[${STEPS_JSON}]${cur_json},\"zt_node_id\":\"${esc_zt}\",\"device_sn\":\"${esc_sn}\"}" >"${DIAG_STATE}.tmp"
+	printf '%s' "{\"state\":\"${state}\",\"vpn_healthy\":${VPN_HEALTHY},\"progress\":${DIAG_STEP_IDX},\"progress_total\":${DIAG_STEP_TOTAL},\"progress_pct\":${pct},\"faults\":[${FAULTS_JSON}],\"steps\":[${STEPS_JSON}]${cur_json},\"zt_node_id\":\"${esc_zt}\",\"device_sn\":\"${esc_sn}\"}" >"${DIAG_STATE}.tmp"
 	mv -f "${DIAG_STATE}.tmp" "$DIAG_STATE"
 }
 
@@ -243,7 +270,7 @@ _wg_peer_transfer() {
 	wg show "$1" transfer 2>/dev/null | awk -v pk="$2" '$1 == pk { print $2, $3 }'
 }
 
-_vpn_server_comm_ok() {
+_vpn_server_comm_ok_once() {
 	local vp pk rx1 tx1 rx2 tx2 drx dtx ping_ok
 	vp=$(_vpname)
 	pk=$(uci -q get "network.@wireguard_${vp}[-1].public_key" 2>/dev/null)
@@ -253,14 +280,24 @@ _vpn_server_comm_ok() {
 	set -- $(_wg_peer_transfer "$vp" "$pk")
 	rx1=${1:-0}; tx1=${2:-0}
 	ping_ok=0
-	ping -I "$vp" -c 2 -W 3 8.8.8.8 >/dev/null 2>&1 && ping_ok=1
-	ping -I "$vp" -c 2 -W 3 1.1.1.1 >/dev/null 2>&1 && ping_ok=1
-	sleep 1
+	_vpn_ping_via_iface "$vp" && ping_ok=1
+	sleep "$DIAG_VPN_TRANSFER_WAIT"
 	set -- $(_wg_peer_transfer "$vp" "$pk")
 	rx2=${1:-0}; tx2=${2:-0}
 	drx=$((rx2 - rx1)); dtx=$((tx2 - tx1))
 	[ "$dtx" -gt 128 ] && [ "$drx" -lt 64 ] && return 1
 	[ "$ping_ok" = 1 ] && return 0
+	return 1
+}
+
+_vpn_server_comm_ok() {
+	local try=1
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "VPN 隧道通讯" "正在检测隧道收发…" "$try"
+		_vpn_server_comm_ok_once && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
 	return 1
 }
 
@@ -275,12 +312,23 @@ _vpn_remote_dns() {
 	[ -n "$d" ] && echo "$d"
 }
 
-_vpn_dns_upstream_ok() {
+_vpn_dns_upstream_ok_once() {
 	local dns
-	_vpn_server_comm_ok || return 1
 	dns=$(_vpn_remote_dns)
 	[ -n "$dns" ] || return 1
 	_dns_resolve "$dns" www.google.com || _dns_resolve "$dns" www.baidu.com
+}
+
+_vpn_dns_upstream_ok() {
+	local try=1
+	_vpn_server_comm_ok_once || return 1
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "VPN 通道 DNS 解析" "正在检测 VPN DNS 上游…" "$try"
+		_vpn_dns_upstream_ok_once && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
+	return 1
 }
 
 _zt_node_id() {
@@ -295,34 +343,111 @@ _device_sn() {
 	[ -n "$v" ] && echo "$v"
 }
 
-_ping_host() { ping -c 1 -W 4 "$1" >/dev/null 2>&1; }
+_ping_host() {
+	ping -c "$DIAG_PING_COUNT" -W "$DIAG_PING_TIMEOUT" "$1" >/dev/null 2>&1
+}
+
+_vpn_ping_via_iface() {
+	local vp="$1"
+	ping -I "$vp" -c "$DIAG_PING_COUNT" -W "$DIAG_PING_TIMEOUT" 8.8.8.8 >/dev/null 2>&1 && return 0
+	ping -I "$vp" -c "$DIAG_PING_COUNT" -W "$DIAG_PING_TIMEOUT" 1.1.1.1 >/dev/null 2>&1
+}
+
+_retry_ping() {
+	local title="$1" host="$2" try=1
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "$title" "正在检测连通性…" "$try"
+		_ping_host "$host" && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
+	return 1
+}
+
+_retry_wan_ip() {
+	local try=1 ip=""
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "WAN IP 地址" "正在获取 WAN IP…" "$try"
+		ip=""
+		network_get_ipaddr ip "$NET_IF" 2>/dev/null
+		[ -n "$ip" ] && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
+	return 1
+}
+
+_retry_wan_gateway() {
+	local try=1 gw=""
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "默认网关" "正在获取默认网关…" "$try"
+		gw=$(wan_gateway 2>/dev/null)
+		[ -n "$gw" ] && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
+	return 1
+}
+
+_retry_dns_resolve() {
+	local dns="$1" name="${2:-www.baidu.com}" try=1
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "WAN DNS 解析" "正在解析 ${name}…" "$try"
+		_dns_resolve "$dns" "$name" && return 0
+		[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] && sleep "$DIAG_NET_RETRY_WAIT"
+		try=$((try + 1))
+	done
+	return 1
+}
 
 _dns_resolve() {
 	local dns="$1" name="${2:-www.baidu.com}"
 	if command -v dig >/dev/null 2>&1; then
-		dig +short +time=3 +tries=1 ${dns:+@"$dns"} "$name" A 2>/dev/null | grep -qE '^[0-9]+\.'
+		dig +short +time="$DIAG_DNS_TIME" +tries="$DIAG_DNS_TRIES" \
+			${dns:+@"$dns"} "$name" A 2>/dev/null | grep -qE '^[0-9]+\.'
+		return $?
+	fi
+	if command -v timeout >/dev/null 2>&1; then
+		timeout $((DIAG_DNS_TIME + 1)) nslookup "$name" ${dns:+"$dns"} >/dev/null 2>&1
 		return $?
 	fi
 	nslookup "$name" ${dns:+"$dns"} >/dev/null 2>&1
 }
 
 _account_auth_check() {
-	local raw st msg detail fault
+	local raw st msg detail fault try=1 retry_api=0
 	ACCOUNT_AUTH_ST=""
 	[ -x /usr/sbin/cpe ] || {
 		_step_end account_auth "VPN 账号鉴权" fail "无法执行鉴权" "CPE 程序不可用"
 		return
 	}
-	raw=$(/usr/sbin/cpe account_diag 2>/dev/null)
-	command -v jq >/dev/null 2>&1 && {
-		st=$(echo "$raw" | jq -r '.status // empty' 2>/dev/null)
-		msg=$(echo "$raw" | jq -r '.message // empty' 2>/dev/null)
-	}
-	[ -z "$st" ] && {
-		st=$(echo "$raw" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-		msg=$(echo "$raw" | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-	}
-	[ -z "$msg" ] && msg="账号状态未知"
+	while [ "$try" -le "$DIAG_NET_RETRY_MAX" ]; do
+		_step_running_try "VPN 账号鉴权" "正在连接服务器…" "$try"
+		raw=$(CPE_DIAG_CURL_TIMEOUT="$DIAG_API_CURL_TIMEOUT" \
+			/usr/sbin/cpe account_diag 2>/dev/null)
+		st=""
+		msg=""
+		command -v jq >/dev/null 2>&1 && {
+			st=$(echo "$raw" | jq -r '.status // empty' 2>/dev/null)
+			msg=$(echo "$raw" | jq -r '.message // empty' 2>/dev/null)
+		}
+		[ -z "$st" ] && {
+			st=$(echo "$raw" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+			msg=$(echo "$raw" | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+		}
+		[ -z "$msg" ] && msg="账号状态未知"
+		case "$st" in
+			api_error)
+				retry_api=1
+				[ "$try" -lt "$DIAG_NET_RETRY_MAX" ] || break
+				sleep "$DIAG_NET_RETRY_WAIT"
+				try=$((try + 1))
+				continue
+				;;
+			*) break ;;
+		esac
+	done
+	[ -z "$st" ] && st="account_error"
 	ACCOUNT_AUTH_ST="$st"
 	case "$st" in
 		ok)
@@ -340,6 +465,7 @@ _account_auth_check() {
 		api_error)
 			detail="API服务器通讯异常"
 			fault="API服务器通讯异常"
+			[ "$retry_api" = 1 ] && detail="${detail}（已重试 ${DIAG_NET_RETRY_MAX} 次）"
 			;;
 		*)
 			detail="账号信息有误，请核对后重新填写"
@@ -396,6 +522,8 @@ _run_diag() {
 	FAULTS_JSON=""
 	VPN_HEALTHY="false"
 	ACCOUNT_AUTH_ST=""
+	DIAG_STEP_IDX=0
+	DIAG_STEP_TOTAL=27
 	ZT_ID=$(_zt_node_id); ZT_ID=${ZT_ID:-}
 	DEV_SN=$(_device_sn); DEV_SN=${DEV_SN:-}
 
@@ -422,9 +550,9 @@ _run_diag() {
 
 	_step_running uci_cpe "CPE 配置（UCI）"
 	if _uci_ok; then
-		_step_end uci_cpe "CPE 配置（UCI）" ok "/etc/config/cpe 可读" ""
+		_step_end uci_cpe "CPE 配置（UCI）" ok "配置可读" ""
 	else
-		_step_end uci_cpe "CPE 配置（UCI）" fail "/etc/config/cpe 缺失或损坏" "CPE 配置损坏，请执行 cpe-cred repair 或重启"
+		_step_end uci_cpe "CPE 配置（UCI）" fail "配置缺失或损坏" "CPE 配置损坏，请执行 cpe-cred repair 或重启"
 	fi
 
 	network_find_wan NET_IF || NET_IF="wan"
@@ -446,30 +574,29 @@ _run_diag() {
 	fi
 
 	_step_running wan_ip "WAN IP 地址"
-	network_get_ipaddr ip "$NET_IF" 2>/dev/null
-	if [ -n "$ip" ]; then
+	if _retry_wan_ip; then
 		_step_end wan_ip "WAN IP 地址" ok "已获取 IP" ""
 	else
 		_step_end wan_ip "WAN IP 地址" fail "未获取 WAN IP" "WAN 未获取 IP，无法访问互联网"
 	fi
 
 	_step_running wan_gw "默认网关"
-	gw=$(wan_gateway 2>/dev/null)
-	if [ -n "$gw" ]; then
+	if _retry_wan_gateway; then
+		gw=$(wan_gateway 2>/dev/null)
 		_step_end wan_gw "默认网关" ok "网关已获取" ""
 	else
 		_step_end wan_gw "默认网关" fail "未获取默认网关" "无默认网关，无法访问外网"
 	fi
 
 	_step_running wan_ping_cn "WAN IP 连通性（国内）"
-	if _ping_host 223.5.5.5; then
+	if _retry_ping "WAN IP 连通性（国内）" 223.5.5.5; then
 		_step_end wan_ping_cn "WAN IP 连通性（国内）" ok "可 ping 通国内地址" ""
 	else
 		_step_end wan_ping_cn "WAN IP 连通性（国内）" fail "无法 ping 通国内地址" "WAN 无法访问互联网，请检查上级网络"
 	fi
 
 	_step_running wan_ping_abroad "WAN IP 连通性（国际）"
-	if _ping_host 8.8.8.8; then
+	if _retry_ping "WAN IP 连通性（国际）" 8.8.4.4; then
 		_step_end wan_ping_abroad "WAN IP 连通性（国际）" ok "可 ping 通国际地址" ""
 	else
 		_step_end wan_ping_abroad "WAN IP 连通性（国际）" warn "无法 ping 通国际地址（可能被屏蔽 ICMP）" ""
@@ -484,9 +611,9 @@ _run_diag() {
 	fi
 
 	_step_running wan_dns_resolve "WAN DNS 解析"
-	if [ -n "$dns" ] && _dns_resolve "$dns" www.baidu.com; then
+	if [ -n "$dns" ] && _retry_dns_resolve "$dns" www.baidu.com; then
 		_step_end wan_dns_resolve "WAN DNS 解析" ok "WAN DNS 解析正常" ""
-	elif _dns_resolve "" www.baidu.com; then
+	elif _retry_dns_resolve "" www.baidu.com; then
 		_step_end wan_dns_resolve "WAN DNS 解析" ok "系统 DNS 解析正常" ""
 	else
 		_step_end wan_dns_resolve "WAN DNS 解析" fail "WAN DNS 解析失败" "WAN DNS 无法解析域名"
@@ -545,9 +672,9 @@ _run_diag() {
 
 		_step_running chnroutes_file "国内路由表文件"
 		if _chnroutes_file_exists; then
-			_step_end chnroutes_file "国内路由表文件" ok "${CHNROUTE_FILE} 存在" ""
+			_step_end chnroutes_file "国内路由表文件" ok "文件存在" ""
 		else
-			_step_end chnroutes_file "国内路由表文件" fail "文件不存在" "国内路由表文件不存在（/etc/cpe_chnroutes）"
+			_step_end chnroutes_file "国内路由表文件" fail "文件不存在" "国内路由表文件不存在"
 		fi
 
 		_step_running chnroutes_fmt "国内路由表格式"
@@ -600,7 +727,7 @@ _run_diag() {
 		elif _vpn_server_comm_ok; then
 			_step_end vpn_traffic "VPN 隧道通讯" ok "隧道收发正常" ""
 		else
-			_step_end vpn_traffic "VPN 隧道通讯" fail "隧道无法正常通讯" "VPN服务器通讯异常"
+			_step_end vpn_traffic "VPN 隧道通讯" fail "隧道无法正常通讯（已重试 ${DIAG_NET_RETRY_MAX} 次）" "VPN服务器通讯异常"
 		fi
 
 		_step_running dnsmasq_vpn "VPN DNS 配置（dnsmasq）"
@@ -617,7 +744,7 @@ _run_diag() {
 		fi
 
 		_step_running vpn_dns_upstream "VPN 通道 DNS 解析"
-		if ! _vpn_server_comm_ok; then
+		if ! _vpn_server_comm_ok_once; then
 			_step_end vpn_dns_upstream "VPN 通道 DNS 解析" skip "需先恢复 VPN 隧道通讯" ""
 		else
 			vrd=$(_vpn_remote_dns)
@@ -627,7 +754,7 @@ _run_diag() {
 				_step_end vpn_dns_upstream "VPN 通道 DNS 解析" ok "VPN DNS 上游解析正常" ""
 				VPN_HEALTHY="true"
 			else
-				_step_end vpn_dns_upstream "VPN 通道 DNS 解析" fail "VPN DNS 上游无响应" "VPN 通道 DNS 服务器异常"
+				_step_end vpn_dns_upstream "VPN 通道 DNS 解析" fail "VPN DNS 上游无响应（已重试 ${DIAG_NET_RETRY_MAX} 次）" "VPN 通道 DNS 服务器异常"
 			fi
 		fi
 	fi
@@ -652,29 +779,34 @@ _run_diag() {
 	rm -f "$DIAG_PID"
 }
 
+_cmd_worker() {
+	exec 9>"$DIAG_LOCK"
+	flock -n 9 || exit 0
+	echo $$ >"$DIAG_PID"
+	_run_diag
+}
+
 _cmd_start() {
 	if _diag_pid_alive; then
 		[ -f "$DIAG_STATE" ] && cat "$DIAG_STATE"
 		return 0
 	fi
 	rm -f "$DIAG_PID"
-	(
-		exec 9>"$DIAG_LOCK"
-		flock -n 9 || exit 0
-		echo $$ >"$DIAG_PID"
-		_run_diag
-	) &
-	sleep 1
-	[ -f "$DIAG_STATE" ] && cat "$DIAG_STATE" || printf '%s\n' '{"state":"running","vpn_healthy":false,"faults":[],"steps":[]}'
+	printf '%s' '{"state":"running","vpn_healthy":false,"progress":0,"progress_total":27,"progress_pct":0,"faults":[],"steps":[],"current":{"title":"准备诊断","detail":"正在启动"}}' >"${DIAG_STATE}.tmp"
+	mv "${DIAG_STATE}.tmp" "$DIAG_STATE"
+	# 双 fork：避免 ash 在 start 退出时等待后台任务（LuCI 请求会卡到诊断结束）
+	( ( "$0" worker </dev/null >/dev/null 2>&1 & ) & )
+	cat "$DIAG_STATE"
 }
 
 _cmd_poll() {
 	[ -f "$DIAG_STATE" ] && cat "$DIAG_STATE" && return 0
-	printf '%s\n' '{"state":"idle","vpn_healthy":false,"faults":[],"steps":[]}'
+	printf '%s\n' '{"state":"idle","vpn_healthy":false,"progress":0,"progress_total":27,"progress_pct":0,"faults":[],"steps":[]}'
 }
 
 case "${1:-poll}" in
 	start) _cmd_start ;;
 	poll) _cmd_poll ;;
+	worker) _cmd_worker ;;
 	*) echo "Usage: $0 start|poll" >&2; exit 1 ;;
 esac
