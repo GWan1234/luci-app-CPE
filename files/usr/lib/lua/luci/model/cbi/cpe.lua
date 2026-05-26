@@ -69,7 +69,8 @@ if query_url then
 	end
 end
 
-sys.exec("/usr/sbin/cpe-cred sync 2>/dev/null")
+-- 凭据同步由 cped 周期执行；页面加载不阻塞 uhttpd
+sys.call("/usr/sbin/cpe-cred sync >/dev/null 2>&1 &")
 uci = require "luci.model.uci".cursor()
 
 local HINT_BOTH = "请填写账号和密码后使用。"
@@ -95,7 +96,7 @@ local password = util.trim(uci:get("cpe", "@default[0]", "password") or "")
 local m = Map("cpe", cpe_map_title())
 
 function m.on_after_save(self)
-	sys.exec("/usr/sbin/cpe-timesync 2>/dev/null")
+	-- 仅快速写 UCI；校时/账号 API/dnsmasq 重启放后台，避免「保存并应用」卡顿
 	sys.exec("/usr/sbin/cpe-cred sync")
 	local c = require "luci.model.uci".cursor()
 	local u = util.trim(c:get("cpe", "@default[0]", "username") or "")
@@ -105,9 +106,9 @@ function m.on_after_save(self)
 		c:set("cpe", "@default[0]", "description", hint)
 		c:commit("cpe")
 	else
-		sys.exec("/usr/sbin/cpe check_user")
+		m.message = translate("Configuration saved. Verifying account in background…")
 	end
-	sys.exec("/usr/sbin/cpe refresh_dns")
+	sys.call("/usr/sbin/cpe-luci-after-save >/dev/null 2>&1 &")
 end
 
 local s = m:section(TypedSection, "default")

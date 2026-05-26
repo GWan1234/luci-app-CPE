@@ -82,6 +82,7 @@ define Build/Prepare
 	$(CP) ./files/usr/sbin/cpe-chnroutes-update $(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update
 	$(CP) ./files/usr/sbin/cpe-luci-status $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status
 	$(CP) ./files/usr/sbin/cpe-luci-diag $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-diag
+	$(CP) ./files/usr/sbin/cpe-luci-after-save $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-after-save
 	$(CP) ./files/usr/sbin/cpe-zt-identity $(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity
 	$(CP) ./files/etc/init.d/cpe.init $(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE)
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/etc/uci-defaults
@@ -103,6 +104,7 @@ define Build/Prepare
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-diag \
+		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-after-save \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity \
 		$(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE) \
 		$(CPE_STAGING_DIR)/etc/uci-defaults/97-cpe-restore-dropbear \
