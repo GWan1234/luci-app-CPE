@@ -93,7 +93,6 @@ local username = util.trim(uci:get("cpe", "@default[0]", "username") or "")
 local password = util.trim(uci:get("cpe", "@default[0]", "password") or "")
 
 local m = Map("cpe", cpe_map_title())
-m:section(SimpleSection).template = "cpe/status"
 
 function m.on_after_save(self)
 	sys.exec("/usr/sbin/cpe-timesync 2>/dev/null")

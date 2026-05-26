@@ -81,6 +81,7 @@ define Build/Prepare
 	$(CP) ./files/usr/sbin/cpe-dns-probe $(CPE_STAGING_DIR)/usr/sbin/cpe-dns-probe
 	$(CP) ./files/usr/sbin/cpe-chnroutes-update $(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update
 	$(CP) ./files/usr/sbin/cpe-luci-status $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status
+	$(CP) ./files/usr/sbin/cpe-luci-diag $(CPE_STAGING_DIR)/usr/sbin/cpe-luci-diag
 	$(CP) ./files/usr/sbin/cpe-zt-identity $(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity
 	$(CP) ./files/etc/init.d/cpe.init $(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE)
 	$(INSTALL_DIR) $(CPE_STAGING_DIR)/etc/uci-defaults
@@ -101,6 +102,7 @@ define Build/Prepare
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-dns-probe \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-chnroutes-update \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-status \
+		$(CPE_STAGING_DIR)/usr/sbin/cpe-luci-diag \
 		$(CPE_STAGING_DIR)/usr/sbin/cpe-zt-identity \
 		$(CPE_STAGING_DIR)/etc/init.d/$(CPE_SERVICE) \
 		$(CPE_STAGING_DIR)/etc/uci-defaults/97-cpe-restore-dropbear \
@@ -109,7 +111,7 @@ define Build/Prepare
 	# LuCI
 	$(CP) ./files/usr/lib/lua/luci/controller/cpe.lua $(CPE_STAGING_DIR)/usr/lib/lua/luci/controller/
 	$(CP) ./files/usr/lib/lua/luci/model/cbi/cpe.lua $(CPE_STAGING_DIR)/usr/lib/lua/luci/model/cbi/
-	$(CP) ./files/usr/lib/lua/luci/view/cpe/status.htm $(CPE_STAGING_DIR)/usr/lib/lua/luci/view/cpe/
+	$(CP) ./files/usr/lib/lua/luci/view/cpe/diagnostics.htm $(CPE_STAGING_DIR)/usr/lib/lua/luci/view/cpe/
 	$(INSTALL_DATA) ./files/etc/cpe_chnroutes $(CPE_STAGING_DIR)/etc/cpe_chnroutes
 	$(SED) 's|@CPE_SERVICE@|$(CPE_SERVICE)|g; \
 		s|@CPE_DAEMON@|$(CPE_DAEMON)|g' \

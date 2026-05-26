@@ -890,6 +890,131 @@ _check_user() {
 	_check_user_core || exit 1
 }
 
+# LuCI 诊断：输出 JSON，不暴露 API 地址；账号失败统一提示，不区分密码错误
+_account_diag_emit() {
+	command -v jq >/dev/null 2>&1 || {
+		printf '{"status":"api_error","message":"API服务器通讯异常"}\n'
+		return 0
+	}
+	jq -n --arg status "$1" --arg message "$2" \
+		'{status: $status, message: $message}'
+}
+
+_account_diag() {
+	local connect_info code login_status expired_time now msg et saved_timeout
+
+	[ -x /usr/sbin/cpe-cred ] && /usr/sbin/cpe-cred sync 2>/dev/null
+	_apply_uci_overrides
+	username=$(config_get username)
+	password=$(config_get password)
+
+	if [ -z "$username" ] && [ -z "$password" ]; then
+		_account_diag_emit hint "请填写账号和密码后使用。"
+		return 0
+	fi
+	if [ -z "$username" ]; then
+		_account_diag_emit hint "请填写账号后使用。"
+		return 0
+	fi
+	if [ -z "$password" ]; then
+		_account_diag_emit hint "请填写密码后使用。"
+		return 0
+	fi
+
+	if ! command -v jq >/dev/null 2>&1; then
+		_account_diag_emit api_error "API服务器通讯异常"
+		return 0
+	fi
+
+	saved_timeout="$curl_timeout"
+	curl_timeout=10
+	connect_info=$(_get_connect_info)
+	curl_timeout="$saved_timeout"
+
+	if [ -z "$connect_info" ] || ! echo "$connect_info" | jq -e . >/dev/null 2>&1; then
+		_update_account_description "$connect_info" 1
+		_account_diag_emit api_error "API服务器通讯异常"
+		return 0
+	fi
+
+	code=$(echo "$connect_info" | jq -r '.code // empty' 2>/dev/null)
+	login_status=$(echo "$connect_info" | jq -r '
+		if .login_status == null then "0"
+		else (.login_status | tostring) end' 2>/dev/null)
+	expired_time=$(echo "$connect_info" | jq -r '.expired_time // empty' 2>/dev/null)
+	msg=$(echo "$connect_info" | jq -r '.message // .msg // .error // empty' 2>/dev/null)
+
+	if [ "$code" != "200" ]; then
+		_update_account_description "$connect_info" 1
+		case "$code" in
+			408|502|503|504|000|"")
+				_account_diag_emit api_error "API服务器通讯异常"
+				return 0
+				;;
+		esac
+		if [ -n "$login_status" ] && [ "$login_status" != "0" ]; then
+			case "$login_status" in
+				2 | 3) _account_diag_emit expired "账号已过期，请续费后重试" ;;
+				*)
+					if echo "$msg" | grep -qiE '过期|到期|expir'; then
+						_account_diag_emit expired "账号已过期，请续费后重试"
+					else
+						_account_diag_emit account_error "账号信息有误，请核对后重新填写"
+					fi
+					;;
+			esac
+			return 0
+		fi
+		if echo "$msg" | grep -qiE '过期|到期|expir'; then
+			_account_diag_emit expired "账号已过期，请续费后重试"
+			return 0
+		fi
+		if echo "$msg" | grep -qiE '账号|密码|account|auth|login|invalid|denied'; then
+			_account_diag_emit account_error "账号信息有误，请核对后重新填写"
+			return 0
+		fi
+		case "$code" in
+			5*|6*) _account_diag_emit api_error "API服务器通讯异常" ;;
+			*) _account_diag_emit account_error "账号信息有误，请核对后重新填写" ;;
+		esac
+		return 0
+	fi
+
+	if [ -n "$expired_time" ] && [ "$expired_time" -eq "$expired_time" ] 2>/dev/null; then
+		now=$(date +%s)
+		if [ "$expired_time" -lt "$now" ]; then
+			_update_account_description "$connect_info" 1
+			_account_diag_emit expired "账号已过期，请续费后重试"
+			return 0
+		fi
+	fi
+
+	if [ "$login_status" != "0" ] && [ -n "$login_status" ]; then
+		_update_account_description "$connect_info" 1
+		case "$login_status" in
+			2 | 3)
+				_account_diag_emit expired "账号已过期，请续费后重试"
+				;;
+			*)
+				if echo "$msg" | grep -qiE '过期|到期|expir'; then
+					_account_diag_emit expired "账号已过期，请续费后重试"
+				else
+					_account_diag_emit account_error "账号信息有误，请核对后重新填写"
+				fi
+				;;
+		esac
+		return 0
+	fi
+
+	_update_account_description "$connect_info" 1
+	et=$(_format_expired_time "$expired_time")
+	if [ -n "$et" ]; then
+		_account_diag_emit ok "账号有效，到期时间：${et}"
+	else
+		_account_diag_emit ok "账号鉴权通过"
+	fi
+}
+
 _update_chnroutes_once() {
 	[ -x /usr/sbin/cpe-chnroutes-update ] && /usr/sbin/cpe-chnroutes-update force
 }
@@ -938,6 +1063,9 @@ case "$action" in
 		;;
 	check_user)
 		_check_user
+		;;
+	account_diag)
+		_account_diag
 		;;
 	refresh_account)
 		_refresh_account

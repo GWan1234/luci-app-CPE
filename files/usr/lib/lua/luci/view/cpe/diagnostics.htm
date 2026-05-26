@@ -1,0 +1,174 @@
+<%#
+ LuCI CPE 连接诊断：中文分步动态检测
+-%>
+<%+header%>
+
+<h2 name="content">连接诊断</h2>
+
+<style type="text/css">
+.cpe-diag-faults {
+	margin: 0.6em 0 1em;
+	padding: 0.6em 0.8em;
+	background: #fff5f5;
+	border-left: 4px solid #c00;
+	line-height: 1.6;
+}
+.cpe-diag-faults strong { color: #c00; font-weight: bold; }
+.cpe-diag-healthy {
+	color: #080;
+	font-weight: bold;
+	font-size: 1.05em;
+	margin: 0.4em 0 0.8em;
+}
+.cpe-diag-steps {
+	margin: 0;
+	padding-left: 1.2em;
+	line-height: 1.75em;
+	list-style: none;
+}
+.cpe-diag-steps li { position: relative; padding-left: 1.4em; }
+.cpe-diag-steps .ico {
+	position: absolute;
+	left: 0;
+	width: 1.2em;
+	text-align: center;
+}
+.cpe-diag-running { color: #06c; }
+.cpe-diag-ok { color: #080; }
+.cpe-diag-fail { color: #c00; }
+.cpe-diag-warn { color: #c60; }
+.cpe-diag-skip { color: #888; }
+.cpe-diag-detail { color: #666; font-size: 0.92em; }
+.cpe-diag-progress { color: #666; margin-bottom: 0.8em; }
+</style>
+
+<script type="text/javascript">//<![CDATA[
+	var cpeDiagPollTimer = null;
+
+	function cpeDiagEsc(s) {
+		if (!s) return '';
+		return String(s)
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;');
+	}
+
+	function cpeDiagStatusIcon(status) {
+		switch (status) {
+			case 'ok': return '<span class="ico cpe-diag-ok">✓</span>';
+			case 'fail': return '<span class="ico cpe-diag-fail">✗</span>';
+			case 'warn': return '<span class="ico cpe-diag-warn">!</span>';
+			case 'skip': return '<span class="ico cpe-diag-skip">−</span>';
+			case 'running': return '<span class="ico cpe-diag-running">…</span>';
+			default: return '<span class="ico">•</span>';
+		}
+	}
+
+	function cpeDiagRender(data) {
+		var box = document.getElementById('cpe_diagnostics');
+		if (!box || !data) return;
+
+		var html = '<fieldset class="cbi-section">';
+		var faults = data.faults || [];
+		var steps = data.steps || [];
+		var state = data.state || 'idle';
+
+		if (state === 'running') {
+			html += '<p class="cpe-diag-progress">正在诊断，请稍候…</p>';
+		} else if (state === 'done') {
+			html += '<p class="cpe-diag-progress">诊断完成</p>';
+		}
+
+		if (data.vpn_healthy) {
+			html += '<p class="cpe-diag-healthy">VPN 服务正常（VPN service healthy）</p>';
+		} else if (state === 'done' && faults.length === 0 && steps.length > 0) {
+			var vpnSkip = true;
+			for (var i = 0; i < steps.length; i++) {
+				if (steps[i].id === 'vpn_enable' && steps[i].status === 'skip') {
+					html += '<p class="cpe-diag-progress"><b>VPN 未启用</b>（开机启动已关闭）</p>';
+					vpnSkip = false;
+					break;
+				}
+			}
+			if (vpnSkip && faults.length === 0) {
+				html += '<p class="cpe-diag-progress">VPN 尚未就绪，请查看下方检测项</p>';
+			}
+		}
+
+		if (faults.length > 0) {
+			html += '<div class="cpe-diag-faults"><strong>故障原因分析：</strong><ul style="margin:0.3em 0 0;padding-left:1.2em;">';
+			for (var f = 0; f < faults.length; f++) {
+				html += '<li><strong>' + cpeDiagEsc(faults[f]) + '</strong></li>';
+			}
+			html += '</ul></div>';
+		}
+
+		if (data.current && state === 'running') {
+			html += '<p class="cpe-diag-running"><span class="ico">…</span> ' +
+				cpeDiagEsc(data.current.title) +
+				' <span class="cpe-diag-detail">' + cpeDiagEsc(data.current.detail) + '</span></p>';
+		}
+
+		html += '<ul class="cpe-diag-steps">';
+		for (var j = 0; j < steps.length; j++) {
+			var st = steps[j];
+			var cls = 'cpe-diag-' + (st.status || '');
+			html += '<li class="' + cls + '">' +
+				cpeDiagStatusIcon(st.status) +
+				'<b>' + cpeDiagEsc(st.title) + '</b>' +
+				' <span class="cpe-diag-detail">' + cpeDiagEsc(st.detail) + '</span></li>';
+		}
+		html += '</ul></fieldset>';
+
+		box.innerHTML = html;
+	}
+
+	function cpeDiagPollOnce() {
+		new XHR().get('<%=url([[admin]], [[cpe]], [[diag_poll]])%>', null,
+			function(x, data) {
+				if (!data) return;
+				cpeDiagRender(data);
+				if (data.state === 'running') {
+					cpeDiagPollTimer = window.setTimeout(cpeDiagPollOnce, 600);
+				} else {
+					cpeDiagPollTimer = null;
+				}
+			}
+		);
+	}
+
+	function cpeDiagStart() {
+		if (cpeDiagPollTimer) {
+			window.clearTimeout(cpeDiagPollTimer);
+			cpeDiagPollTimer = null;
+		}
+		document.getElementById('cpe_diagnostics').innerHTML =
+			'<fieldset class="cbi-section"><p class="cpe-diag-progress">正在启动诊断…</p></fieldset>';
+
+		new XHR().get('<%=url([[admin]], [[cpe]], [[diag_start]])%>', null,
+			function(x, data) {
+				if (data) cpeDiagRender(data);
+				if (!data || data.state === 'running') {
+					cpeDiagPollTimer = window.setTimeout(cpeDiagPollOnce, 400);
+				}
+			}
+		);
+	}
+
+	/* 页面加载启动一次；刷新会重新加载页面，后端 flock 防止重复进程 */
+	document.addEventListener('DOMContentLoaded', cpeDiagStart);
+//]]></script>
+
+<div id="cpe_diagnostics">
+	<fieldset class="cbi-section">
+		<p class="cpe-diag-progress">准备诊断…</p>
+	</fieldset>
+</div>
+
+<p>
+	<input type="button" class="cbi-button cbi-button-apply" value="重新诊断"
+		onclick="cpeDiagStart();" />
+</p>
+
+<%+footer%>
