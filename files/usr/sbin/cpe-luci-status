@@ -36,6 +36,18 @@ _chnroutes_ok() {
 	[ "$cnt" -ge 100 ]
 }
 
+_zt_node_id() {
+	[ -f /usr/share/cpe/zt-cli.sh ] && . /usr/share/cpe/zt-cli.sh
+	zt_node_id 2>/dev/null
+}
+
+_device_sn() {
+	local v
+	command -v fw_printenv >/dev/null 2>&1 || return 0
+	v=$(fw_printenv -n sn 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	[ -n "$v" ] && echo "$v"
+}
+
 _wg_handshake_ok() {
 	local vp pk handshakes now age
 	vp=$(_vpname)
@@ -51,7 +63,7 @@ _wg_handshake_ok() {
 }
 
 _main() {
-	local enabled uci_ok cped cpe_main wg_link wg_hs chn_ok vp summary
+	local enabled uci_ok cped cpe_main wg_link wg_hs chn_ok vp summary zt_id dev_sn
 
 	enabled=$(_enabled)
 	uci_ok=0
@@ -72,6 +84,12 @@ _main() {
 
 	chn_ok=0
 	_chnroutes_ok && chn_ok=1
+
+	zt_id=$(_zt_node_id)
+	zt_id=${zt_id:-}
+
+	dev_sn=$(_device_sn)
+	dev_sn=${dev_sn:-}
 
 	summary="disabled"
 	if [ "$enabled" = 1 ]; then
@@ -99,7 +117,9 @@ _main() {
 \"wg_handshake\":$(_json_bool "$wg_hs"),\
 \"chnroutes\":$(_json_bool "$chn_ok"),\
 \"summary\":\"$summary\",\
-\"vpname\":\"$vp\"\
+\"vpname\":\"$vp\",\
+\"zt_node_id\":\"$zt_id\",\
+\"device_sn\":\"$dev_sn\"\
 }"
 }
 

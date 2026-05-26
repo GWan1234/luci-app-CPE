@@ -24,6 +24,8 @@ function act_status()
 			chnroutes = false,
 			summary = "unknown",
 			vpname = "cpe",
+			zt_node_id = "",
+			device_sn = "",
 		}
 	end
 

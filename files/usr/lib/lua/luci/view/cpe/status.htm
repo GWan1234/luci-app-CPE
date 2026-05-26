@@ -16,6 +16,14 @@
 			}
 
 			var html = '<ul style="margin:0;padding-left:1.2em;line-height:1.6em;">';
+			if (data.zt_node_id) {
+				html += '<li><%:Device ID%>: <code>' + data.zt_node_id + '</code></li>';
+			} else {
+				html += '<li><font color="#c60"><%:Device ID unavailable%></font></li>';
+			}
+			if (data.device_sn) {
+				html += '<li><%:SN%>: <code>' + data.device_sn + '</code></li>';
+			}
 			html += cpe_status_line(data.uci_ok,
 				'<%:UCI config OK%>',
 				'<%:UCI config missing or broken (run cpe-cred repair or reboot)%>');
