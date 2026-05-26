@@ -70,6 +70,8 @@
 <script type="text/javascript">//<![CDATA[
 	var cpeDiagPollTimer = null;
 	var cpeDiagRunning = false;
+	var cpeDiagActive = false;
+	var cpeDiagSeenRunning = false;
 	var cpeDiagLastData = null;
 	var cpeDiagCopyTipTimer = null;
 
@@ -301,16 +303,42 @@
 		cpeDiagSetCopyButton(state === 'done' && steps.length > 0);
 	}
 
+	function cpeDiagShowStarting() {
+		document.getElementById('cpe_diagnostics').innerHTML =
+			'<fieldset class="cbi-section">' +
+			cpeDiagProgressBar(0, '正在启动…') +
+			'</fieldset>';
+	}
+
+	function cpeDiagSchedulePoll(delay) {
+		if (!cpeDiagActive) return;
+		if (cpeDiagPollTimer) window.clearTimeout(cpeDiagPollTimer);
+		cpeDiagPollTimer = window.setTimeout(cpeDiagPollOnce, delay || 500);
+	}
+
 	function cpeDiagPollOnce() {
+		if (!cpeDiagActive) return;
 		new XHR().get('<%=url([[admin]], [[cpe]], [[diag_poll]])%>', null,
 			function(x, data) {
-				if (!data) return;
-				cpeDiagRender(data);
+				if (!cpeDiagActive) return;
+				if (!data) {
+					cpeDiagSchedulePoll(500);
+					return;
+				}
 				if (data.state === 'running') {
-					cpeDiagPollTimer = window.setTimeout(cpeDiagPollOnce, 600);
-				} else {
+					cpeDiagSeenRunning = true;
+					cpeDiagRender(data);
+					cpeDiagSchedulePoll(600);
+				} else if (data.state === 'done' && cpeDiagSeenRunning) {
+					cpeDiagRender(data);
+					cpeDiagActive = false;
+					cpeDiagSeenRunning = false;
 					cpeDiagPollTimer = null;
 					cpeDiagSetButton(false);
+				} else {
+					/* 上一轮残留的 idle/done，或 start 尚未写入：继续等 */
+					cpeDiagShowStarting();
+					cpeDiagSchedulePoll(400);
 				}
 			}
 		);
@@ -322,20 +350,22 @@
 			window.clearTimeout(cpeDiagPollTimer);
 			cpeDiagPollTimer = null;
 		}
+		cpeDiagActive = true;
+		cpeDiagSeenRunning = false;
 		cpeDiagSetButton(true);
 		cpeDiagSetCopyButton(false);
 		cpeDiagCopyTip('');
-		document.getElementById('cpe_diagnostics').innerHTML =
-			'<fieldset class="cbi-section">' +
-			cpeDiagProgressBar(0, '正在启动…') +
-			'</fieldset>';
-
-		/* 立即轮询，不等待 diag_start HTTP 返回（避免页面长时间无响应） */
-		cpeDiagPollOnce();
+		cpeDiagShowStarting();
 
 		new XHR().get('<%=url([[admin]], [[cpe]], [[diag_start]])%>', null,
 			function(x, data) {
-				if (data) cpeDiagRender(data);
+				if (!cpeDiagActive) return;
+				if (data) {
+					if (data.state === 'running')
+						cpeDiagSeenRunning = true;
+					cpeDiagRender(data);
+				}
+				cpeDiagSchedulePoll(300);
 			}
 		);
 	}
